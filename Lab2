@@ -1,0 +1,425 @@
+Start Lab
+Connect
+Delete Lab
+SSH Access
+
+Video
+Lab Material
+Lab 2: Creating Your First GoCD Pipeline
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure a GoCD server and agent on a Linux machine
+Create a sample application with a Git repository to serve as a pipeline material
+Write a GoCD pipeline configuration using YAML (pipelines-as-code)
+Trigger a pipeline through the GoCD API and monitor its stage/job execution
+Verify pipeline results and troubleshoot common GoCD issues
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with YAML syntax
+Basic knowledge of version control concepts (Git)
+Understanding of general CI/CD pipeline concepts (stages, jobs, materials)
+Experience with a text editor (nano, vim, or similar)
+This lab is performed entirely on a single Linux virtual machine that you own or have been assigned for practice purposes. All software installed (Java, GoCD server, GoCD agent, Git, Python 3) is installed directly on that machine using the commands provided below â no external accounts or third-party services are required.
+
+Required packages (installed in Task 1, listed here for reference):
+
+sudo apt update
+sudo apt install -y openjdk-17-jdk curl wget git python3 python3-pip
+Task 1: Install and Configure GoCD Server and Agent
+Subtask 1.1: Install Java and Verify Prerequisites
+GoCD requires a Java runtime. Update your system and install it along with the other tools this lab needs.
+
+# Update package repositories
+sudo apt update
+
+# Install Java 17 (supported by recent GoCD releases), plus common tools
+sudo apt install -y openjdk-17-jdk curl wget unzip git python3 python3-pip
+
+# Verify Java installation
+java -version
+Deliverable: The java -version command prints an OpenJDK 17 version string with no errors.
+
+Subtask 1.2: Add the GoCD Package Repository and Install the Server
+GoCD publishes an APT repository, which is the recommended, version-agnostic way to install and later upgrade the server and agent.
+
+# Add the GoCD GPG key and APT repository
+curl -fsSL https://download.gocd.org/GOCD-GPG-KEY.asc | sudo gpg --dearmor -o /usr/share/keyrings/gocd.gpg
+echo "deb [signed-by=/usr/share/keyrings/gocd.gpg] https://download.gocd.org /" | sudo tee /etc/apt/sources.list.d/gocd.list
+
+# Refresh package lists and install the GoCD server
+sudo apt update
+sudo apt install -y go-server
+
+# Start and enable the GoCD server service
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+# Check service status
+sudo systemctl status go-server --no-pager
+Deliverable: systemctl status go-server shows active (running).
+
+Subtask 1.3: Install and Register the GoCD Agent
+Install the agent package on the same machine so it can register with the local server.
+
+# Install the GoCD agent from the same repository
+sudo apt install -y go-agent
+
+# Confirm the agent is pointed at the local server (default configuration)
+grep GO_SERVER_URL /etc/default/go-agent
+
+# Start and enable the agent service
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check agent service status
+sudo systemctl status go-agent --no-pager
+Deliverable: systemctl status go-agent shows active (running).
+
+Subtask 1.4: Verify the GoCD Server API Is Reachable
+GoCD's web interface and REST API run on port 8153 (HTTP) by default. Give the server a few minutes to finish starting, then confirm it responds.
+
+# Poll the server until it responds (up to ~5 minutes)
+for i in $(seq 1 30); do
+  if curl -s -o /dev/null -w "%{http_code}" http://localhost:8153/go/api/v1/health | grep -q "200"; then
+    echo "GoCD server is up."
+    break
+  fi
+  echo "Waiting for GoCD server... ($i/30)"
+  sleep 10
+done
+
+# Check the API version endpoint
+curl -s http://localhost:8153/go/api/version -H "Accept: application/vnd.go.cd.v7+json"
+Deliverable: The final curl call prints a JSON object containing a "version" field, confirming the server's REST API is live. If it never comes up, inspect /var/log/go-server/go-server.log.
+
+Task 2: Create a Sample Application and a Pipeline Configuration
+Subtask 2.1: Create a Sample Python Application and Git Repository
+GoCD pipelines need a material (a source repository) to watch. We create a small local Git repository for this purpose.
+
+# Create project directory
+mkdir -p ~/sample-app
+cd ~/sample-app
+
+# Create the application
+cat > app.py << 'EOF'
+#!/usr/bin/env python3
+"""Simple Python application for GoCD pipeline demonstration."""
+
+
+def hello_world():
+    return "Hello, World from GoCD Pipeline!"
+
+
+def add_numbers(a, b):
+    return a + b
+
+
+if __name__ == "__main__":
+    print(hello_world())
+    print(f"2 + 3 = {add_numbers(2, 3)}")
+EOF
+
+# Create unit tests
+cat > test_app.py << 'EOF'
+#!/usr/bin/env python3
+"""Unit tests for the sample application."""
+import unittest
+from app import hello_world, add_numbers
+
+
+class TestApp(unittest.TestCase):
+
+    def test_hello_world(self):
+        self.assertEqual(hello_world(), "Hello, World from GoCD Pipeline!")
+
+    def test_add_numbers(self):
+        self.assertEqual(add_numbers(2, 3), 5)
+        self.assertEqual(add_numbers(-1, 1), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+
+# Create build, test, and deploy helper scripts
+cat > build.sh << 'EOF'
+#!/bin/bash
+set -e
+echo "Starting build process..."
+python3 -m py_compile app.py
+echo "Build completed successfully!"
+EOF
+
+cat > test.sh << 'EOF'
+#!/bin/bash
+set -e
+echo "Running unit tests..."
+python3 -m unittest test_app.py -v
+echo "Tests completed!"
+EOF
+
+cat > deploy.sh << 'EOF'
+#!/bin/bash
+set -e
+echo "Starting deployment process..."
+mkdir -p "$HOME/deployed-app"
+cp app.py "$HOME/deployed-app/"
+echo "Application deployed to $HOME/deployed-app/"
+EOF
+
+chmod +x build.sh test.sh deploy.sh
+
+# Confirm the app runs
+python3 app.py
+# Initialize a Git repository so GoCD can use it as a pipeline material
+cd ~/sample-app
+git init -b master
+git config user.name "GoCD Lab User"
+git config user.email "user@gocd-lab.local"
+
+cat > .gitignore << 'EOF'
+__pycache__/
+*.pyc
+EOF
+
+git add .
+git commit -m "Initial commit: sample Python application for GoCD pipeline"
+git log --oneline
+Deliverable: python3 app.py prints two lines (Hello, World from GoCD Pipeline! and 2 + 3 = 5), and git log --oneline shows one commit.
+
+Subtask 2.2: Write the GoCD Pipeline Configuration (YAML)
+GoCD supports defining pipelines as code using its YAML plugin format (format_version: 4), which is bundled with modern GoCD server releases. Create a configuration repository directory and the pipeline file itself, pointing the material at the local Git repo we just created.
+
+mkdir -p ~/gocd-config
+cd ~/gocd-config
+
+cat > pipeline.gocd.yaml << 'EOF'
+format_version: 4
+
+pipelines:
+  sample-app-pipeline:
+    group: sample-applications
+    label_template: "${COUNT}"
+    materials:
+      app-repo:
+        git: /home/ubuntu/sample-app
+        branch: master
+    stages:
+      - build:
+          approval: success
+          jobs:
+            build-job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "chmod +x build.sh && ./build.sh"
+      - test:
+          approval: success
+          jobs:
+            test-job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "chmod +x test.sh && ./test.sh"
+      - deploy:
+          approval: manual
+          jobs:
+            deploy-job:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "chmod +x deploy.sh && ./deploy.sh"
+EOF
+Note: replace /home/ubuntu/sample-app with the actual home directory path for your lab user if it differs (check with echo $HOME).
+
+# Adjust the material path to match the current user's home directory
+sed -i "s#/home/ubuntu/sample-app#$HOME/sample-app#" ~/gocd-config/pipeline.gocd.yaml
+cat ~/gocd-config/pipeline.gocd.yaml
+Deliverable: pipeline.gocd.yaml exists, contains three stages (build, test, deploy), and its git material path matches $HOME/sample-app.
+
+Subtask 2.3: Register the Pipeline as a Configuration Repository
+GoCD reads YAML pipeline definitions from a config repository, which is itself a Git repository registered with the server through the API. We turn ~/gocd-config into its own Git repo and register it.
+
+cd ~/gocd-config
+git init -b master
+git config user.name "GoCD Lab User"
+git config user.email "user@gocd-lab.local"
+git add pipeline.gocd.yaml
+git commit -m "Add sample-app-pipeline YAML definition"
+# Register the config repo with the GoCD server via the API
+curl -s -X POST http://localhost:8153/go/api/admin/config_repos \
+  -H "Accept: application/vnd.go.cd.v4+json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "repo_id": "sample-config-repo",
+    "plugin_id": "yaml.config.plugin",
+    "material": {
+      "type": "git",
+      "attributes": {
+        "url": "'"$HOME"'/gocd-config",
+        "branch": "master",
+        "auto_update": true
+      }
+    }
+  }'
+Deliverable: The API call returns a JSON object echoing back "id": "sample-config-repo" and the material details. Confirm it was registered:
+
+curl -s http://localhost:8153/go/api/admin/config_repos/sample-config-repo \
+  -H "Accept: application/vnd.go.cd.v4+json"
+This should return the same config repo definition, confirming GoCD has parsed the YAML and knows about sample-app-pipeline.
+
+Task 3: Trigger, Monitor, and Verify Pipeline Execution
+Subtask 3.1: Approve the Agent and Trigger the Pipeline
+New agents require approval before they can run jobs. Enable the agent, then trigger the pipeline.
+
+# List registered agents and their UUIDs
+curl -s http://localhost:8153/go/api/agents \
+  -H "Accept: application/vnd.go.cd.v7+json" | python3 -m json.tool
+Take note of the uuid value from the output, then enable that agent:
+
+AGENT_UUID=$(curl -s http://localhost:8153/go/api/agents \
+  -H "Accept: application/vnd.go.cd.v7+json" | \
+  python3 -c "import json,sys; d=json.load(sys.stdin); print(d['_embedded']['agents'][0]['uuid'])")
+
+echo "Agent UUID: $AGENT_UUID"
+
+curl -s -X PATCH "http://localhost:8153/go/api/agents/$AGENT_UUID" \
+  -H "Accept: application/vnd.go.cd.v7+json" \
+  -H "Content-Type: application/json" \
+  -d '{"agent_config_state": "Enabled"}'
+# Trigger the pipeline
+curl -s -X POST "http://localhost:8153/go/api/pipelines/sample-app-pipeline/schedule" \
+  -H "Accept: application/vnd.go.cd.v1+json" \
+  -H "Confirm: true"
+Deliverable: The schedule request returns HTTP 202 Accepted (verify with -i on the curl command if you want to see status codes explicitly).
+
+Subtask 3.2: Monitor Pipeline Status via the API
+cat > check-pipeline-status.sh << 'EOF'
+#!/bin/bash
+PIPELINE_NAME="sample-app-pipeline"
+GOCD_URL="http://localhost:8153"
+
+echo "History for pipeline: $PIPELINE_NAME"
+curl -s "$GOCD_URL/go/api/pipelines/$PIPELINE_NAME/history" \
+  -H "Accept: application/vnd.go.cd.v1+json" | python3 -c "
+import json, sys
+data = json.load(sys.stdin)
+for run in data.get('pipelines', [])[:5]:
+    counter = run.get('counter')
+    for stage in run.get('stages', []):
+        print(f\"Run {counter} - Stage: {stage.get('name')} - State: {stage.get('status')}\")"
+EOF
+
+chmod +x check-pipeline-status.sh
+./check-pipeline-status.sh
+Run this script repeatedly (every 10-15 seconds) until the build and test stages show Passed, then continue to the deploy stage below.
+
+Deliverable: The script output shows Stage: build - State: Passed and Stage: test - State: Passed.
+
+Subtask 3.3: Approve the Manual Deploy Stage
+The deploy stage requires manual approval, matching a common real-world pattern of gating production deployments.
+
+# Get the latest pipeline counter
+COUNTER=$(curl -s "http://localhost:8153/go/api/pipelines/sample-app-pipeline/history" \
+  -H "Accept: application/vnd.go.cd.v1+json" | \
+  python3 -c "import json,sys; d=json.load(sys.stdin); print(d['pipelines'][0]['counter'])")
+
+echo "Approving deploy stage for pipeline run: $COUNTER"
+
+# Approve (run) the deploy stage
+curl -s -X POST "http://localhost:8153/go/api/stages/sample-app-pipeline/deploy/run" \
+  -H "Accept: application/vnd.go.cd.v3+json" \
+  -H "Confirm: true" \
+  -d "pipeline_counter=$COUNTER"
+Re-run ./check-pipeline-status.sh until the deploy stage also shows Passed.
+
+Deliverable: All three stages (build, test, deploy) show Passed for the same pipeline run counter.
+
+Subtask 3.4: Verify Deployment and Generate a Status Report
+Confirm the deploy stage's script actually ran by checking for its output, then produce a final summary report.
+
+# Confirm the deployed application exists and runs correctly
+ls -la ~/deployed-app/
+python3 ~/deployed-app/app.py
+cat > final-status-report.sh << 'EOF'
+#!/bin/bash
+
+echo "GoCD Pipeline Lab - Final Status Report"
+echo "======================================"
+echo "Generated on: $(date)"
+echo ""
+
+echo "SERVICE STATUS:"
+echo "---------------"
+echo "GoCD Server: $(systemctl is-active go-server)"
+echo "GoCD Agent:  $(systemctl is-active go-agent)"
+echo ""
+
+echo "SAMPLE APPLICATION:"
+echo "--------------------"
+ls -la "$HOME/sample-app"
+echo ""
+echo "Git commit history:"
+git -C "$HOME/sample-app" log --oneline
+echo ""
+
+echo "PIPELINE CONFIGURATION:"
+echo "------------------------"
+cat "$HOME/gocd-config/pipeline.gocd.yaml"
+echo ""
+
+echo "LATEST PIPELINE RUN:"
+echo "----------------------"
+curl -s "http://localhost:8153/go/api/pipelines/sample-app-pipeline/history" \
+  -H "Accept: application/vnd.go.cd.v1+json" | python3 -c "
+import json, sys
+data = json.load(sys.stdin)
+runs = data.get('pipelines', [])
+if runs:
+    run = runs[0]
+    print(f\"Pipeline counter: {run.get('counter')}\")
+    print(f\"Label: {run.get('label')}\")
+    for stage in run.get('stages', []):
+        print(f\"  Stage: {stage.get('name')} - Status: {stage.get('status')}\")
+else:
+    print('No pipeline runs found.')
+"
+echo ""
+
+echo "DEPLOYMENT VERIFICATION:"
+echo "--------------------------"
+if [ -f "$HOME/deployed-app/app.py" ]; then
+    echo "Deployment artifact found at $HOME/deployed-app/app.py"
+    python3 "$HOME/deployed-app/app.py"
+else
+    echo "Deployment artifact not found. Re-check the deploy stage logs."
+fi
+
+echo ""
+echo "Report complete."
+EOF
+
+chmod +x final-status-report.sh
+./final-status-report.sh
+Deliverable: The final report prints active for both services, the three-stage pipeline YAML, a pipeline run with all stages Passed, and confirms the deployment artifact exists and runs correctly.
+
+Expected Outcomes
+A running GoCD server and agent, with the agent enabled and executing jobs
+A working three-stage pipeline (build, test, deploy) defined entirely as YAML and driven by a Git material
+A verified, end-to-end pipeline run showing all stages passed, with the sample application successfully deployed to ~/deployed-app
+Troubleshooting
+Issue 1: The pipeline never appears in /go/api/admin/config_repos output or shows a parse error. Diagnostic hint: Check sudo tail -50 /var/log/go-server/go-server.log for YAML plugin errors, and confirm pipeline.gocd.yaml is committed (git log inside ~/gocd-config) â GoCD only reads committed content from the config repo, not uncommitted working-directory changes.
+
+Issue 2: The pipeline is scheduled but stages never leave the "Scheduled" state. Diagnostic hint: Check curl -s http://localhost:8153/go/api/agents -H "Accept: application/vnd.go.cd.v7+json" to confirm the agent's agent_config_state is Enabled and agent_state is Idle; an unapproved or disabled agent will never pick up jobs.
+
+Conclusion
+In this lab you installed a GoCD server and agent from scratch, modeled a small Python application as a Git-based pipeline material, and defined a complete three-stage pipeline (build, test, deploy) using GoCD's YAML pipelines-as-code format. You then drove the entire pipeline lifecycle through GoCD's REST API â registering a config repository, approving an agent, triggering a run, polling stage status, and manually approving a gated deploy stage â mirroring how real CI/CD systems separate automated verification from controlled release steps. Along the way you practiced core GoCD concepts including materials, stages, jobs, tasks, and manual approvals, and you learned to diagnose failures using server and agent logs and the agents/pipelines API endpoints. To extend this pipeline, consider adding a fetch/artifact stage that packages build output, wiring in a webhook so commits to the sample-app repository trigger builds automatically instead of relying on manual API calls, or exploring GoCD's value stream map view in the web UI at http://localhost:8153 to visualize the flow you just built through the API alone.
