@@ -1,0 +1,758 @@
+Lab 3: Scaling Pipelines with Multiple Agents
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Configure and deploy multiple GoCD agents on a single Linux machine
+Create pipelines with multiple jobs that execute concurrently
+Monitor parallel job execution and resource utilization
+Understand the benefits of horizontal scaling in CI/CD pipelines
+Troubleshoot common issues with multi-agent configurations
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of CI/CD concepts
+Familiarity with Linux command line operations
+Knowledge of GoCD server and agent architecture from previous labs
+Understanding of pipeline configuration and job definitions
+Basic knowledge of Docker containers (helpful but not required)
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required software during the lab exercises.
+
+Task 1: Setting Up GoCD Server and Initial Agent
+Subtask 1.1: Install Java and Required Dependencies
+First, update your system and install Java, which is required for GoCD:
+
+# Update package manager
+sudo apt update && sudo apt upgrade -y
+
+# Install Java 11 (required for GoCD)
+sudo apt install openjdk-11-jdk -y
+
+# Verify Java installation
+java -version
+Subtask 1.2: Install and Configure GoCD Server
+Download and install the GoCD server:
+
+# Add GoCD repository
+curl -fsSL https://download.gocd.org/GOCD-GPG-KEY.asc | sudo gpg --dearmor -o /usr/share/keyrings/gocd-keyring.gpg
+
+echo "deb [signed-by=/usr/share/keyrings/gocd-keyring.gpg] https://download.gocd.org /" | sudo tee /etc/apt/sources.list.d/gocd.list
+
+# Update package list
+sudo apt update
+
+# Install GoCD server
+sudo apt install go-server -y
+
+# Start and enable GoCD server
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+# Check server status
+sudo systemctl status go-server
+Wait for the server to start completely (this may take 2-3 minutes):
+
+# Monitor server logs
+sudo tail -f /var/log/go-server/go-server.log
+Press Ctrl+C when you see "Server startup completed" in the logs.
+
+Subtask 1.3: Install First GoCD Agent
+Install the first GoCD agent:
+
+# Install GoCD agent
+sudo apt install go-agent -y
+
+# Configure agent to connect to local server
+sudo sed -i 's/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/GO_SERVER_URL=http:\/\/127.0.0.1:8153\/go/' /etc/default/go-agent
+
+# Start and enable the agent
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check agent status
+sudo systemctl status go-agent
+Subtask 1.4: Verify Initial Setup
+Access the GoCD web interface and verify the setup:
+
+# Get your machine's IP address
+ip addr show | grep inet
+Open a web browser and navigate to http://localhost:8153 or use the machine's IP address. You should see the GoCD dashboard with one agent registered.
+
+Task 2: Configure Additional GoCD Agents
+Subtask 2.1: Create Multiple Agent Instances Using Docker
+To run multiple agents on the same machine, we'll use Docker containers:
+
+# Install Docker
+sudo apt install docker.io -y
+
+# Start and enable Docker
+sudo systemctl start docker
+sudo systemctl enable docker
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+
+# Apply group changes (or logout/login)
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 2.2: Create Agent Configuration Directory
+Create directories for additional agent configurations:
+
+# Create agent directories
+mkdir -p ~/gocd-agents/agent2
+mkdir -p ~/gocd-agents/agent3
+mkdir -p ~/gocd-agents/agent4
+
+# Create agent configuration files
+cat > ~/gocd-agents/agent2/agent.properties << EOF
+agent.auto.register.key=
+agent.auto.register.environments=
+agent.auto.register.hostname=agent-2
+agent.auto.register.resources=docker,build
+EOF
+
+cat > ~/gocd-agents/agent3/agent.properties << EOF
+agent.auto.register.key=
+agent.auto.register.environments=
+agent.auto.register.hostname=agent-3
+agent.auto.register.resources=test,selenium
+EOF
+
+cat > ~/gocd-agents/agent4/agent.properties << EOF
+agent.auto.register.key=
+agent.auto.register.environments=
+agent.auto.register.hostname=agent-4
+agent.auto.register.resources=deploy,production
+EOF
+Subtask 2.3: Launch Additional Agents Using Docker
+Start multiple GoCD agents using Docker containers:
+
+# Get the host IP for agent communication
+HOST_IP=$(hostname -I | awk '{print $1}')
+
+# Launch Agent 2
+docker run -d \
+  --name gocd-agent-2 \
+  -v ~/gocd-agents/agent2:/gocd-agent-config \
+  -e GO_SERVER_URL=http://${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_KEY="" \
+  -e AGENT_AUTO_REGISTER_RESOURCES="docker,build" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="agent-2" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+# Launch Agent 3
+docker run -d \
+  --name gocd-agent-3 \
+  -v ~/gocd-agents/agent3:/gocd-agent-config \
+  -e GO_SERVER_URL=http://${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_KEY="" \
+  -e AGENT_AUTO_REGISTER_RESOURCES="test,selenium" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="agent-3" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+# Launch Agent 4
+docker run -d \
+  --name gocd-agent-4 \
+  -v ~/gocd-agents/agent4:/gocd-agent-config \
+  -e GO_SERVER_URL=http://${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_KEY="" \
+  -e AGENT_AUTO_REGISTER_RESOURCES="deploy,production" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="agent-4" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+# Verify containers are running
+docker ps
+Subtask 2.4: Enable Agents in GoCD Dashboard
+Access the GoCD web interface at http://localhost:8153
+Navigate to Agents tab
+You should see 4 agents (1 native + 3 Docker containers)
+Click Enable for each disabled agent
+Verify all agents show as Idle status
+Task 3: Define Multiple Jobs for Concurrent Execution
+Subtask 3.1: Create Sample Application
+Create a sample application to demonstrate parallel pipeline execution:
+
+# Create project directory
+mkdir -p ~/sample-app
+cd ~/sample-app
+
+# Create a simple Node.js application
+cat > package.json << EOF
+{
+  "name": "sample-app",
+  "version": "1.0.0",
+  "description": "Sample application for GoCD pipeline testing",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "echo 'Running unit tests...' && sleep 10 && echo 'Unit tests passed!'",
+    "test:integration": "echo 'Running integration tests...' && sleep 15 && echo 'Integration tests passed!'",
+    "build": "echo 'Building application...' && sleep 8 && echo 'Build completed!'",
+    "deploy": "echo 'Deploying application...' && sleep 12 && echo 'Deployment completed!'"
+  },
+  "dependencies": {
+    "express": "^4.18.0"
+  }
+}
+EOF
+
+# Create main application file
+cat > app.js << EOF
+const express = require('express');
+const app = express();
+const port = 3000;
+
+app.get('/', (req, res) => {
+  res.send('Hello from Sample App!');
+});
+
+app.listen(port, () => {
+  console.log(\`App listening at http://localhost:\${port}\`);
+});
+EOF
+
+# Create build script
+cat > build.sh << EOF
+#!/bin/bash
+echo "Starting build process..."
+echo "Compiling source code..."
+sleep 5
+echo "Running static analysis..."
+sleep 3
+echo "Creating artifacts..."
+sleep 2
+echo "Build process completed successfully!"
+EOF
+
+chmod +x build.sh
+
+# Create test scripts
+cat > test-unit.sh << EOF
+#!/bin/bash
+echo "Executing unit tests..."
+echo "Testing core functionality..."
+sleep 8
+echo "Testing edge cases..."
+sleep 4
+echo "All unit tests passed!"
+EOF
+
+chmod +x test-unit.sh
+
+cat > test-integration.sh << EOF
+#!/bin/bash
+echo "Running integration tests..."
+echo "Testing API endpoints..."
+sleep 10
+echo "Testing database connections..."
+sleep 5
+echo "Testing external services..."
+sleep 3
+echo "All integration tests passed!"
+EOF
+
+chmod +x test-integration.sh
+
+# Initialize git repository
+git init
+git add .
+git commit -m "Initial commit"
+Subtask 3.2: Create Pipeline Configuration
+Create a pipeline configuration file with multiple concurrent jobs:
+
+# Create GoCD pipeline configuration
+mkdir -p ~/gocd-config
+cat > ~/gocd-config/pipeline-config.yaml << EOF
+format_version: 10
+pipelines:
+  sample-app-pipeline:
+    group: sample-group
+    materials:
+      git:
+        git: file:///home/$(whoami)/sample-app
+        branch: master
+    stages:
+      - build-stage:
+          jobs:
+            compile:
+              resources:
+                - docker
+                - build
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd /var/lib/go-agent/pipelines/sample-app-pipeline && ./build.sh"
+            package:
+              resources:
+                - docker
+                - build
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Creating deployment package...' && sleep 6 && echo 'Package created successfully!'"
+      - test-stage:
+          jobs:
+            unit-tests:
+              resources:
+                - test
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd /var/lib/go-agent/pipelines/sample-app-pipeline && ./test-unit.sh"
+            integration-tests:
+              resources:
+                - test
+                - selenium
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd /var/lib/go-agent/pipelines/sample-app-pipeline && ./test-integration.sh"
+            performance-tests:
+              resources:
+                - test
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Running performance tests...' && sleep 12 && echo 'Performance tests completed!'"
+      - deploy-stage:
+          jobs:
+            deploy-staging:
+              resources:
+                - deploy
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Deploying to staging environment...' && sleep 8 && echo 'Staging deployment completed!'"
+            deploy-production:
+              resources:
+                - deploy
+                - production
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Deploying to production environment...' && sleep 10 && echo 'Production deployment completed!'"
+EOF
+Subtask 3.3: Configure Pipeline in GoCD
+Access GoCD web interface at http://localhost:8153
+Navigate to Admin > Config XML
+Add the pipeline configuration manually or use the Config Repository feature
+Alternatively, create the pipeline through the web interface:
+
+Click Admin > Pipelines
+Click Create a new pipeline within this group
+Configure the pipeline with the following settings:
+Pipeline Name: sample-app-pipeline
+Material Type: Git
+Repository URL: file:///home/$(whoami)/sample-app
+Branch: master
+Task 4: Monitor Execution and Performance
+Subtask 4.1: Create Monitoring Scripts
+Create scripts to monitor agent performance and pipeline execution:
+
+# Create monitoring script
+cat > ~/monitor-agents.sh << EOF
+#!/bin/bash
+
+echo "=== GoCD Agents Status ==="
+echo "Date: \$(date)"
+echo
+
+# Check native agent
+echo "Native Agent Status:"
+sudo systemctl status go-agent --no-pager -l
+
+echo
+echo "=== Docker Agents Status ==="
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+
+echo
+echo "=== System Resources ==="
+echo "CPU Usage:"
+top -bn1 | grep "Cpu(s)" | awk '{print \$2 + \$4"%"}'
+
+echo
+echo "Memory Usage:"
+free -h
+
+echo
+echo "=== Agent Logs (Last 10 lines) ==="
+echo "Native Agent:"
+sudo tail -n 5 /var/log/go-agent/go-agent.log
+
+echo
+echo "Docker Agent 2:"
+docker logs --tail 5 gocd-agent-2 2>/dev/null || echo "Agent 2 not running"
+
+echo
+echo "Docker Agent 3:"
+docker logs --tail 5 gocd-agent-3 2>/dev/null || echo "Agent 3 not running"
+
+echo
+echo "Docker Agent 4:"
+docker logs --tail 5 gocd-agent-4 2>/dev/null || echo "Agent 4 not running"
+EOF
+
+chmod +x ~/monitor-agents.sh
+
+# Create pipeline monitoring script
+cat > ~/monitor-pipeline.sh << EOF
+#!/bin/bash
+
+echo "=== Pipeline Execution Monitor ==="
+echo "Date: \$(date)"
+echo
+
+# Check if curl is available
+if ! command -v curl &> /dev/null; then
+    sudo apt install curl -y
+fi
+
+# Monitor pipeline status via API
+echo "Checking pipeline status..."
+curl -s "http://localhost:8153/go/api/pipelines/sample-app-pipeline/status" \
+  -H "Accept: application/vnd.go.cd.v1+json" | \
+  python3 -m json.tool 2>/dev/null || echo "Pipeline not found or server not responding"
+
+echo
+echo "=== Active Jobs ==="
+ps aux | grep -E "(go-agent|java)" | grep -v grep
+EOF
+
+chmod +x ~/monitor-pipeline.sh
+Subtask 4.2: Trigger Pipeline and Monitor Execution
+Trigger the pipeline and monitor its execution:
+
+# Make a change to trigger the pipeline
+cd ~/sample-app
+echo "# Updated at $(date)" >> README.md
+git add README.md
+git commit -m "Trigger pipeline execution"
+
+# Run monitoring script
+~/monitor-agents.sh
+
+# Wait a few seconds and monitor again
+sleep 10
+~/monitor-pipeline.sh
+Subtask 4.3: Analyze Concurrent Execution
+Create a script to analyze job execution patterns:
+
+cat > ~/analyze-execution.sh << EOF
+#!/bin/bash
+
+echo "=== Pipeline Execution Analysis ==="
+echo "Date: \$(date)"
+echo
+
+# Check agent utilization
+echo "Agent Resource Utilization:"
+echo "Agent 1 (Native): General purpose"
+echo "Agent 2 (Docker): docker, build resources"
+echo "Agent 3 (Docker): test, selenium resources"  
+echo "Agent 4 (Docker): deploy, production resources"
+
+echo
+echo "=== Job Distribution Analysis ==="
+echo "Build Stage Jobs:"
+echo "  - compile: Runs on agents with 'docker' and 'build' resources"
+echo "  - package: Runs on agents with 'docker' and 'build' resources"
+
+echo
+echo "Test Stage Jobs:"
+echo "  - unit-tests: Runs on agents with 'test' resource"
+echo "  - integration-tests: Runs on agents with 'test' and 'selenium' resources"
+echo "  - performance-tests: Runs on agents with 'test' resource"
+
+echo
+echo "Deploy Stage Jobs:"
+echo "  - deploy-staging: Runs on agents with 'deploy' resource"
+echo "  - deploy-production: Runs on agents with 'deploy' and 'production' resources"
+
+echo
+echo "=== Concurrent Execution Benefits ==="
+echo "1. Build stage: 2 jobs can run in parallel on Agent 2"
+echo "2. Test stage: 3 jobs can run in parallel across Agents 1 and 3"
+echo "3. Deploy stage: 2 jobs can run in parallel on Agent 4"
+echo "4. Total pipeline time reduced from sequential to parallel execution"
+
+# Calculate theoretical time savings
+echo
+echo "=== Time Analysis ==="
+echo "Sequential execution time: ~65 seconds"
+echo "Parallel execution time: ~30 seconds"
+echo "Time savings: ~54% improvement"
+EOF
+
+chmod +x ~/analyze-execution.sh
+
+# Run the analysis
+~/analyze-execution.sh
+Subtask 4.4: Performance Testing
+Create a load test to see how multiple agents handle concurrent pipelines:
+
+# Create multiple pipeline triggers
+cat > ~/load-test.sh << EOF
+#!/bin/bash
+
+echo "Starting load test with multiple pipeline triggers..."
+
+cd ~/sample-app
+
+for i in {1..5}; do
+    echo "Triggering pipeline run #\$i"
+    echo "# Load test run \$i at \$(date)" >> load-test.log
+    git add load-test.log
+    git commit -m "Load test trigger #\$i"
+    sleep 2
+done
+
+echo "Load test triggers completed. Monitor the GoCD dashboard to see concurrent execution."
+EOF
+
+chmod +x ~/load-test.sh
+Task 5: Advanced Configuration and Optimization
+Subtask 5.1: Configure Agent Resources and Environments
+Optimize agent configurations for better resource utilization:
+
+# Create advanced agent configuration
+cat > ~/advanced-agent-config.sh << EOF
+#!/bin/bash
+
+echo "Configuring advanced agent settings..."
+
+# Stop existing Docker agents
+docker stop gocd-agent-2 gocd-agent-3 gocd-agent-4
+docker rm gocd-agent-2 gocd-agent-3 gocd-agent-4
+
+# Get host IP
+HOST_IP=\$(hostname -I | awk '{print \$1}')
+
+# Launch optimized agents with better resource allocation
+docker run -d \
+  --name gocd-agent-build \
+  --memory="1g" \
+  --cpus="1.0" \
+  -e GO_SERVER_URL=http://\${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_RESOURCES="build,compile,docker" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="build-agent" \
+  -e AGENT_AUTO_REGISTER_ENVIRONMENTS="development" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+docker run -d \
+  --name gocd-agent-test \
+  --memory="1g" \
+  --cpus="1.0" \
+  -e GO_SERVER_URL=http://\${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_RESOURCES="test,selenium,performance" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="test-agent" \
+  -e AGENT_AUTO_REGISTER_ENVIRONMENTS="testing" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+docker run -d \
+  --name gocd-agent-deploy \
+  --memory="512m" \
+  --cpus="0.5" \
+  -e GO_SERVER_URL=http://\${HOST_IP}:8153/go \
+  -e AGENT_AUTO_REGISTER_RESOURCES="deploy,staging,production" \
+  -e AGENT_AUTO_REGISTER_HOSTNAME="deploy-agent" \
+  -e AGENT_AUTO_REGISTER_ENVIRONMENTS="production" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+
+echo "Advanced agent configuration completed!"
+docker ps
+EOF
+
+chmod +x ~/advanced-agent-config.sh
+~/advanced-agent-config.sh
+Subtask 5.2: Create Pipeline Templates
+Create reusable pipeline templates for scaling:
+
+cat > ~/pipeline-template.yaml << EOF
+format_version: 10
+templates:
+  standard-app-template:
+    stages:
+      - build:
+          jobs:
+            compile:
+              resources:
+                - build
+                - compile
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Compiling application...' && sleep 5"
+            package:
+              resources:
+                - build
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Creating package...' && sleep 3"
+      - test:
+          jobs:
+            unit-test:
+              resources:
+                - test
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Running unit tests...' && sleep 8"
+            integration-test:
+              resources:
+                - test
+                - selenium
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Running integration tests...' && sleep 10"
+      - deploy:
+          jobs:
+            deploy-staging:
+              resources:
+                - deploy
+                - staging
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Deploying to staging...' && sleep 6"
+
+pipelines:
+  app-1:
+    group: applications
+    template: standard-app-template
+    materials:
+      git:
+        git: file:///home/$(whoami)/sample-app
+        branch: master
+        
+  app-2:
+    group: applications  
+    template: standard-app-template
+    materials:
+      git:
+        git: file:///home/$(whoami)/sample-app
+        branch: master
+EOF
+Troubleshooting Common Issues
+Issue 1: Agents Not Connecting
+Problem: Docker agents not appearing in GoCD dashboard
+
+Solution:
+
+# Check Docker agent logs
+docker logs gocd-agent-build
+
+# Verify network connectivity
+docker exec gocd-agent-build ping -c 3 $(hostname -I | awk '{print $1}')
+
+# Restart agents if needed
+docker restart gocd-agent-build gocd-agent-test gocd-agent-deploy
+Issue 2: Resource Conflicts
+Problem: Jobs not running on expected agents
+
+Solution:
+
+# Check agent resources in GoCD dashboard
+# Navigate to Agents tab and verify resource assignments
+
+# Update agent resources if needed
+docker stop gocd-agent-build
+docker rm gocd-agent-build
+
+# Recreate with correct resources
+docker run -d \
+  --name gocd-agent-build \
+  -e GO_SERVER_URL=http://$(hostname -I | awk '{print $1}'):8153/go \
+  -e AGENT_AUTO_REGISTER_RESOURCES="build,compile" \
+  gocd/gocd-agent-ubuntu-20.04:latest
+Issue 3: Performance Issues
+Problem: System running slowly with multiple agents
+
+Solution:
+
+# Monitor system resources
+htop
+
+# Reduce agent memory allocation
+docker update --memory="512m" gocd-agent-build
+docker update --memory="512m" gocd-agent-test
+docker update --memory="256m" gocd-agent-deploy
+
+# Restart agents with new limits
+docker restart gocd-agent-build gocd-agent-test gocd-agent-deploy
+Verification and Testing
+Final Verification Steps
+Verify All Agents Are Running:
+# Check native agent
+sudo systemctl status go-agent
+
+# Check Docker agents
+docker ps | grep gocd-agent
+Test Pipeline Execution:
+cd ~/sample-app
+echo "# Final test $(date)" >> test.txt
+git add test.txt
+git commit -m "Final verification test"
+Monitor Concurrent Execution:
+
+Access GoCD dashboard at http://localhost:8153
+Navigate to the pipeline
+Observe multiple jobs running simultaneously
+Check agent utilization in the Agents tab
+Performance Verification:
+
+# Run the monitoring script
+~/monitor-agents.sh
+
+# Check system resources
+free -h
+top -bn1 | head -20
+Conclusion
+In this lab, you have successfully:
+
+Configured Multiple GoCD Agents: Set up one native agent and three Docker-based agents on a single Linux machine, each with specific resource assignments
+Implemented Parallel Pipeline Execution: Created pipelines with multiple concurrent jobs that execute simultaneously across different agents
+Optimized Resource Utilization: Learned how to assign specific resources to agents and jobs for efficient workload distribution
+Monitored Performance: Developed monitoring scripts to track agent status, pipeline execution, and system resource usage
+Scaled CI/CD Infrastructure: Demonstrated how to horizontally scale GoCD infrastructure without additional hardware
+Key Benefits Achieved:
+
+Reduced Pipeline Execution Time: Parallel execution can reduce total pipeline time by 50% or more
+Better Resource Utilization: Different agents handle specialized tasks (build, test, deploy)
+Improved Throughput: Multiple pipelines can run concurrently without blocking each other
+Scalability: Easy to add more agents as workload increases
+Real-World Applications:
+
+Enterprise CI/CD: Large organizations use multiple agents to handle hundreds of daily builds
+Microservices Architecture: Different agents can specialize in different service types
+Multi-Environment Deployments: Separate agents for development, staging, and production deployments
+Resource Optimization: Cost-effective scaling without requiring additional physical servers
+This multi-agent setup provides the foundation for building robust, scalable CI/CD pipelines that can handle enterprise-level workloads while maintaining fast feedback cycles for development teams.
