@@ -1,0 +1,267 @@
+Lab 1: Installing GoCD Server and Agents
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure GoCD server on a Linux machine
+Set up and configure GoCD agent to work with the server
+Verify the successful installation and communication between server and agent
+Access the GoCD web interface and understand basic navigation
+Understand the architecture and components of GoCD continuous integration system
+Prerequisites
+Before starting this lab, you should have:
+
+Basic knowledge of Linux command line operations
+Understanding of file permissions and system services
+Familiarity with package management in Linux
+Basic understanding of continuous integration concepts
+Knowledge of text editors like nano or vim
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required components during this lab exercise.
+
+Task 1: Install GoCD Server
+Subtask 1.1: Update System and Install Prerequisites
+First, we need to update the system and install necessary dependencies.
+
+# Update package repository
+sudo apt update
+
+# Install required packages
+sudo apt install -y wget curl gnupg2 software-properties-common apt-transport-https ca-certificates
+Subtask 1.2: Add GoCD Repository
+GoCD provides official repositories for easy installation and updates.
+
+# Add GoCD GPG key
+curl -fsSL https://download.gocd.org/GOCD-GPG-KEY.asc | sudo gpg --dearmor -o /usr/share/keyrings/gocd-keyring.gpg
+
+# Add GoCD repository
+echo "deb [signed-by=/usr/share/keyrings/gocd-keyring.gpg] https://download.gocd.org /" | sudo tee /etc/apt/sources.list.d/gocd.list
+
+# Update package list with new repository
+sudo apt update
+Subtask 1.3: Install Java Runtime Environment
+GoCD requires Java to run. We'll install OpenJDK 11.
+
+# Install OpenJDK 11
+sudo apt install -y openjdk-11-jre-headless
+
+# Verify Java installation
+java -version
+Subtask 1.4: Install GoCD Server
+Now we can install the GoCD server package.
+
+# Install GoCD server
+sudo apt install -y go-server
+
+# Check if the service is installed
+systemctl status go-server
+Subtask 1.5: Start and Enable GoCD Server
+Configure the server to start automatically and start it now.
+
+# Enable GoCD server to start on boot
+sudo systemctl enable go-server
+
+# Start GoCD server
+sudo systemctl start go-server
+
+# Check server status
+sudo systemctl status go-server
+Subtask 1.6: Verify Server Installation
+Wait for the server to fully start up and verify it's running.
+
+# Wait for server to start (this may take 2-3 minutes)
+sleep 120
+
+# Check if GoCD server is listening on port 8153
+sudo netstat -tlnp | grep 8153
+
+# Check server logs for any errors
+sudo tail -f /var/log/go-server/go-server.log
+Press Ctrl+C to exit the log viewing.
+
+Task 2: Set Up GoCD Agent
+Subtask 2.1: Install GoCD Agent
+The agent will run on the same machine as the server for this lab.
+
+# Install GoCD agent
+sudo apt install -y go-agent
+
+# Check if the agent service is installed
+systemctl status go-agent
+Subtask 2.2: Configure Agent to Connect to Server
+Configure the agent to connect to the local GoCD server.
+
+# Edit the agent configuration file
+sudo nano /etc/default/go-agent
+In the nano editor, find the line with GO_SERVER_URL and modify it to:
+
+GO_SERVER_URL=https://127.0.0.1:8154/go
+Save and exit the file by pressing Ctrl+X, then Y, then Enter.
+
+Subtask 2.3: Start and Enable GoCD Agent
+# Enable GoCD agent to start on boot
+sudo systemctl enable go-agent
+
+# Start GoCD agent
+sudo systemctl start go-agent
+
+# Check agent status
+sudo systemctl status go-agent
+Subtask 2.4: Verify Agent Installation
+Check that the agent is running and attempting to connect to the server.
+
+# Check agent logs
+sudo tail -20 /var/log/go-agent/go-agent.log
+
+# Verify agent is listening
+ps aux | grep go-agent
+Task 3: Verify Successful Installation
+Subtask 3.1: Check Service Status
+Verify both services are running properly.
+
+# Check both services status
+sudo systemctl status go-server go-agent
+
+# Check listening ports
+sudo netstat -tlnp | grep -E "(8153|8154)"
+Subtask 3.2: Access GoCD Web Interface
+Since we're working on a single machine, we'll use curl to test the web interface accessibility.
+
+# Test if the web interface is accessible
+curl -k -I https://localhost:8154/go
+
+# Check if we get a response from the server
+curl -k https://localhost:8154/go/api/version
+Subtask 3.3: Verify Agent Registration
+Check if the agent has successfully registered with the server.
+
+# Wait a moment for agent registration
+sleep 30
+
+# Check server logs for agent registration
+sudo grep -i "agent" /var/log/go-server/go-server.log | tail -10
+
+# Check agent logs for connection status
+sudo grep -i "registered\|enabled" /var/log/go-agent/go-agent.log | tail -5
+Subtask 3.4: Create Test Script for Web Interface Access
+Create a simple script to test the web interface.
+
+# Create a test script
+cat > ~/test_gocd.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing GoCD Server and Agent Installation"
+echo "=========================================="
+
+echo "1. Checking GoCD Server Status:"
+sudo systemctl is-active go-server
+
+echo "2. Checking GoCD Agent Status:"
+sudo systemctl is-active go-agent
+
+echo "3. Checking Server Port (8154):"
+if sudo netstat -tlnp | grep -q 8154; then
+    echo "Server is listening on port 8154"
+else
+    echo "Server is NOT listening on port 8154"
+fi
+
+echo "4. Testing Web Interface Response:"
+if curl -k -s https://localhost:8154/go | grep -q "GoCD"; then
+    echo "Web interface is responding"
+else
+    echo "Web interface may not be ready yet"
+fi
+
+echo "5. Checking for Agent Registration:"
+if sudo grep -q "Agent.*registered" /var/log/go-server/go-server.log; then
+    echo "Agent appears to be registered"
+else
+    echo "Agent registration may still be in progress"
+fi
+
+echo ""
+echo "Installation verification complete!"
+echo "You can access GoCD at: https://localhost:8154/go"
+EOF
+
+# Make the script executable
+chmod +x ~/test_gocd.sh
+
+# Run the test script
+~/test_gocd.sh
+Subtask 3.5: Final Verification Steps
+Perform final checks to ensure everything is working correctly.
+
+# Check disk space used by GoCD
+du -sh /var/lib/go-server /var/lib/go-agent
+
+# Verify configuration files exist
+ls -la /etc/go/
+
+# Check if any errors occurred during installation
+sudo journalctl -u go-server --no-pager | grep -i error | tail -5
+sudo journalctl -u go-agent --no-pager | grep -i error | tail -5
+Troubleshooting Common Issues
+Issue 1: Server Won't Start
+If the GoCD server fails to start:
+
+# Check detailed logs
+sudo journalctl -u go-server -f
+
+# Verify Java installation
+java -version
+
+# Check available memory
+free -h
+Issue 2: Agent Cannot Connect to Server
+If the agent cannot connect:
+
+# Verify server URL in agent config
+cat /etc/default/go-agent | grep GO_SERVER_URL
+
+# Check if server is accepting connections
+sudo netstat -tlnp | grep 8154
+
+# Restart agent service
+sudo systemctl restart go-agent
+Issue 3: Port Already in Use
+If ports 8153 or 8154 are already in use:
+
+# Check what's using the ports
+sudo lsof -i :8153
+sudo lsof -i :8154
+
+# Kill conflicting processes if necessary
+sudo pkill -f "process_name"
+Key Concepts and Technical Terms
+GoCD Server: The central component that manages pipelines, schedules builds, and provides the web interface
+GoCD Agent: Worker nodes that execute the actual build and deployment tasks
+Pipeline: A sequence of stages that define your build and deployment process
+Stage: A collection of jobs that can run in parallel
+Job: Individual tasks that run on agents
+Artifact: Files produced by jobs that can be used by subsequent stages
+Security Considerations
+For production environments, consider these security measures:
+
+# Create dedicated user for GoCD (already done by package installation)
+id go
+
+# Check file permissions
+ls -la /var/lib/go-server/
+ls -la /var/lib/go-agent/
+
+# Consider firewall rules for production
+sudo ufw status
+Conclusion
+In this lab, you have successfully:
+
+Installed GoCD server on a Linux machine using the official repository
+Configured and installed a GoCD agent to work with the server
+Verified that both components are running and communicating properly
+Learned how to troubleshoot common installation issues
+Created verification scripts to test the installation
+This foundation is crucial for implementing continuous integration and continuous deployment (CI/CD) practices. GoCD provides a powerful platform for creating complex deployment pipelines that can automate your software delivery process. The server-agent architecture allows for scalable build environments where multiple agents can handle different types of builds simultaneously.
+
+With GoCD now installed and running, you're ready to create your first pipeline and begin automating your software delivery process. The web interface at https://localhost:8154/go provides an intuitive way to configure pipelines, monitor builds, and manage your CI/CD workflows.
+
+Remember that this lab setup is for learning purposes. In production environments, you would typically separate the server and agents across different machines, implement proper security measures, and configure backup strategies for your GoCD data.
