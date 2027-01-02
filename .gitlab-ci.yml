@@ -1,0 +1,67 @@
+stages:
+  - test
+  - build
+  - deploy-dev
+  - deploy-staging
+  - deploy-prod
+
+variables:
+  DOCKER_DRIVER: overlay2
+
+test:
+  stage: test
+  image: node:18-alpine
+  script:
+    - npm install
+    - npm test
+
+build:
+  stage: build
+  image: docker:24.0
+  services:
+    - docker:24.0-dind
+  script:
+    - docker build -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA .
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy-dev:
+  stage: deploy-dev
+  image: alpine:3.19
+  environment:
+    name: development
+    url: http://localhost:3000
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to development"
+    - echo "Using config from environments/dev/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+
+deploy-staging:
+  stage: deploy-staging
+  image: alpine:3.19
+  environment:
+    name: staging
+    url: http://localhost:3001
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to staging"
+    - echo "Using config from environments/staging/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      when: manual
+
+deploy-prod:
+  stage: deploy-prod
+  image: alpine:3.19
+  environment:
+    name: production
+    url: http://localhost:3002
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to production"
+    - echo "Using config from environments/prod/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: false

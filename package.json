@@ -1,0 +1,13 @@
+{
+  "name": "environment-pipeline-demo",
+  "version": "1.0.0",
+  "description": "Demo application for environment-specific pipelines",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "test": "echo \"Running tests...\" && exit 0"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
