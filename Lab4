@@ -1,0 +1,603 @@
+2h 19m
+
+Time Spent Today:
+41m
+
+Start Lab
+Connect
+Delete Lab
+SSH Access
+
+Video
+Lab Material
+Lab 4: Using GoCD's Value Stream Map
+Lab Objectives
+By the end of this lab, students will be able to:
+
+Understand the concept and importance of Value Stream Mapping in CI/CD pipelines
+Install and configure GoCD server and agent on a single Linux machine
+Create multiple interconnected pipelines to demonstrate pipeline dependencies
+Enable and navigate GoCD's Value Stream Map feature
+Track pipeline stages, jobs, and their execution flow
+Analyze pipeline dependencies and identify bottlenecks in the deployment flow
+Interpret Value Stream Map visualizations to optimize CI/CD processes
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of CI/CD concepts and pipeline terminology
+Familiarity with Linux command line operations
+Knowledge of Git version control system
+Understanding of software build and deployment processes
+Experience with YAML configuration files
+Basic knowledge of Java applications (helpful but not required)
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required software during the lab exercises.
+
+Important Note: All tasks in this lab will be performed on a single Linux machine. No additional machines, virtual environments, or remote hosts are required.
+
+Task 1: Install and Configure GoCD Server and Agent
+Subtask 1.1: Update System and Install Prerequisites
+First, update your system and install the necessary prerequisites for GoCD.
+
+# Update package lists
+sudo apt update && sudo apt upgrade -y
+
+# Install Java 11 (required for GoCD)
+sudo apt install -y openjdk-11-jdk
+
+# Install curl and wget for downloading packages
+sudo apt install -y curl wget unzip git
+
+# Verify Java installation
+java -version
+Subtask 1.2: Download and Install GoCD Server
+Download and install the GoCD server package.
+
+# Create a directory for GoCD downloads
+mkdir -p ~/gocd-setup
+cd ~/gocd-setup
+
+# Download GoCD server package
+wget https://download.gocd.org/binaries/23.3.0-17412/deb/go-server-23.3.0-17412.deb
+
+# Install GoCD server
+sudo dpkg -i go-server-23.3.0-17412.deb
+
+# Fix any dependency issues
+sudo apt-get install -f
+
+# Start and enable GoCD server
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+# Check server status
+sudo systemctl status go-server
+Subtask 1.3: Download and Install GoCD Agent
+Install the GoCD agent on the same machine to execute pipeline jobs.
+
+# Download GoCD agent package
+wget https://download.gocd.org/binaries/23.3.0-17412/deb/go-agent-23.3.0-17412.deb
+
+# Install GoCD agent
+sudo dpkg -i go-agent-23.3.0-17412.deb
+
+# Fix any dependency issues
+sudo apt-get install -f
+
+# Configure agent to connect to local server
+sudo sed -i 's/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/GO_SERVER_URL=http:\/\/127.0.0.1:8153\/go/' /etc/default/go-agent
+
+# Start and enable GoCD agent
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check agent status
+sudo systemctl status go-agent
+Subtask 1.4: Verify GoCD Installation
+Wait for GoCD to fully start and verify the installation.
+
+# Wait for GoCD server to start (this may take 2-3 minutes)
+echo "Waiting for GoCD server to start..."
+sleep 180
+
+# Check if GoCD is accessible
+curl -I http://localhost:8153/go
+
+# Display server logs if needed
+sudo tail -f /var/log/go-server/go-server.log
+Task 2: Create Sample Application and Repository
+Subtask 2.1: Create a Sample Java Application
+Create a simple Java application that we'll use in our pipelines.
+
+# Create project directory
+mkdir -p ~/sample-app
+cd ~/sample-app
+
+# Create a simple Java application
+mkdir -p src/main/java/com/example
+cat > src/main/java/com/example/App.java << 'EOF'
+package com.example;
+
+public class App {
+    public static void main(String[] args) {
+        System.out.println("Hello, GoCD Value Stream Map!");
+        System.out.println("Application version: 1.0.0");
+    }
+}
+EOF
+
+# Create a simple build script
+cat > build.sh << 'EOF'
+#!/bin/bash
+echo "Building application..."
+mkdir -p target/classes
+javac -d target/classes src/main/java/com/example/App.java
+echo "Build completed successfully!"
+EOF
+
+chmod +x build.sh
+
+# Create a test script
+cat > test.sh << 'EOF'
+#!/bin/bash
+echo "Running tests..."
+cd target/classes
+java com.example.App
+echo "Tests completed successfully!"
+EOF
+
+chmod +x test.sh
+
+# Create a deployment script
+cat > deploy.sh << 'EOF'
+#!/bin/bash
+echo "Deploying application..."
+mkdir -p /tmp/deployed-app
+cp -r target/* /tmp/deployed-app/
+echo "Application deployed to /tmp/deployed-app/"
+echo "Deployment completed successfully!"
+EOF
+
+chmod +x deploy.sh
+Subtask 2.2: Initialize Git Repository
+Initialize a Git repository for version control.
+
+# Initialize Git repository
+git init
+
+# Create .gitignore file
+cat > .gitignore << 'EOF'
+target/
+*.class
+*.jar
+.DS_Store
+EOF
+
+# Add files to repository
+git add .
+git config user.email "student@example.com"
+git config user.name "Lab Student"
+git commit -m "Initial commit: Sample Java application"
+
+# Create additional commits for pipeline triggers
+echo "# Sample Application" > README.md
+git add README.md
+git commit -m "Add README file"
+
+# Create a development branch
+git checkout -b develop
+echo "Development branch created" >> README.md
+git add README.md
+git commit -m "Update README in develop branch"
+git checkout main
+Task 3: Configure GoCD Pipelines
+Subtask 3.1: Access GoCD Web Interface
+Access the GoCD web interface and perform initial setup.
+
+# Get the local IP address
+LOCAL_IP=$(hostname -I | awk '{print $1}')
+echo "Access GoCD at: http://$LOCAL_IP:8153/go"
+echo "Or use: http://localhost:8153/go"
+Open your web browser and navigate to http://localhost:8153/go. You should see the GoCD dashboard.
+
+Subtask 3.2: Accept Agent Registration
+In the GoCD web interface:
+
+Click on Agents in the top navigation
+You should see your agent listed with status "Pending"
+Select the agent and click Enable to accept it
+Verify the agent status changes to "Idle"
+Subtask 3.3: Create Build Pipeline Configuration
+Create a pipeline configuration file for GoCD.
+
+# Create GoCD configuration directory
+mkdir -p ~/gocd-config
+
+# Create pipeline configuration
+cat > ~/gocd-config/pipelines.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  build-pipeline:
+    group: sample-app-group
+    label_template: "build-${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      git-material:
+        git: /home/ubuntu/sample-app
+        branch: main
+        auto_update: true
+    stages:
+      - compile:
+          fetch_materials: true
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: false
+          jobs:
+            compile-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: ./build.sh
+                    working_directory: /home/ubuntu/sample-app
+      - test:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            test-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: ./test.sh
+                    working_directory: /home/ubuntu/sample-app
+  
+  deploy-pipeline:
+    group: sample-app-group
+    label_template: "deploy-${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      upstream:
+        pipeline: build-pipeline
+        stage: test
+        auto_update: true
+    stages:
+      - deploy-staging:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            deploy-staging-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: ./deploy.sh
+                    working_directory: /home/ubuntu/sample-app
+      - deploy-production:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: manual
+            allow_only_on_success: true
+          jobs:
+            deploy-production-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: echo "Deploying to production..."
+                    working_directory: /home/ubuntu/sample-app
+
+  integration-test-pipeline:
+    group: sample-app-group
+    label_template: "integration-${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      upstream:
+        pipeline: deploy-pipeline
+        stage: deploy-staging
+        auto_update: true
+    stages:
+      - integration-tests:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            integration-test-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: echo "Running integration tests..."
+                - exec:
+                    command: sleep 10
+                - exec:
+                    command: echo "Integration tests completed!"
+EOF
+Subtask 3.4: Import Pipeline Configuration
+Import the pipeline configuration into GoCD using the Config Repository feature.
+
+In the GoCD web interface, go to Admin → Config Repositories
+
+Click Add to create a new config repository
+
+Fill in the following details:
+
+Config Repository ID: sample-app-config
+Plugin ID: yaml.config.plugin
+Material Type: Git
+URL: /home/ubuntu/sample-app
+Branch: main
+Configuration file pattern: ../gocd-config/*.gocd.yaml
+Click Save
+
+Alternatively, you can create the pipelines manually through the web interface following the same structure.
+
+Task 4: Enable and Use Value Stream Map
+Subtask 4.1: Trigger Initial Pipeline Runs
+Before exploring the Value Stream Map, trigger some pipeline runs to generate data.
+
+# Make a change to trigger the pipeline
+cd ~/sample-app
+echo "Updated application for VSM demo" >> README.md
+git add README.md
+git commit -m "Update for VSM demonstration"
+
+# Create another commit to trigger multiple runs
+echo "Version: 1.0.1" > VERSION
+git add VERSION
+git commit -m "Add version file"
+Subtask 4.2: Access Value Stream Map
+In the GoCD web interface, navigate to the Dashboard
+You should see your pipeline groups and pipelines
+Wait for the build-pipeline to complete (this may take a few minutes)
+Once pipelines have run, click on any pipeline instance
+Look for the VSM (Value Stream Map) tab or button
+Click on VSM to open the Value Stream Map view
+Subtask 4.3: Navigate the Value Stream Map Interface
+Explore the Value Stream Map interface:
+
+Pipeline Flow Visualization: Observe how pipelines are connected
+Material Dependencies: See how Git commits trigger the build pipeline
+Upstream Dependencies: Notice how deploy-pipeline depends on build-pipeline
+Stage Status: View the status of each stage (passed, failed, running)
+Timeline View: Observe the execution timeline across pipelines
+Subtask 4.4: Analyze Pipeline Dependencies
+In the Value Stream Map, identify:
+
+Source Material: The Git repository that triggers the build
+Build Pipeline: The first pipeline in the chain
+Deploy Pipeline: Depends on successful build pipeline completion
+Integration Test Pipeline: Depends on successful staging deployment
+Manual Approval Gates: Notice the manual approval for production deployment
+Task 5: Track Pipeline Stages and Jobs
+Subtask 5.1: Monitor Stage Execution
+In the Value Stream Map, click on individual pipeline instances
+Observe the detailed view showing:
+Stage Names: compile, test, deploy-staging, deploy-production
+Job Names: compile-job, test-job, deploy-staging-job, etc.
+Execution Times: Duration of each stage and job
+Status Indicators: Green (passed), Red (failed), Yellow (running)
+Subtask 5.2: Track Job Details
+Click on individual stages within the VSM
+View job-level details including:
+Job Console Output: Click on jobs to see execution logs
+Job Duration: Time taken for each job to complete
+Job Dependencies: How jobs within stages are organized
+Artifact Information: Any artifacts produced by jobs
+Subtask 5.3: Create Pipeline Failures for Analysis
+Intentionally create a failure to see how it appears in the VSM:
+
+# Create a failing test
+cd ~/sample-app
+cat > failing-test.sh << 'EOF'
+#!/bin/bash
+echo "Running failing test..."
+exit 1
+EOF
+
+chmod +x failing-test.sh
+
+# Commit the change
+git add failing-test.sh
+git commit -m "Add failing test for VSM demonstration"
+Modify the pipeline configuration to include the failing test and observe how failures are visualized in the VSM.
+
+Task 6: Analyze Dependencies and Flow
+Subtask 6.1: Identify Bottlenecks
+Using the Value Stream Map, analyze the pipeline flow:
+
+Execution Time Analysis: Identify which stages take the longest
+Dependency Chains: Understand the critical path through your pipelines
+Parallel Execution Opportunities: Identify stages that could run in parallel
+Queue Times: Observe any delays between stage completions and starts
+Subtask 6.2: Trace Material Changes
+In the VSM, click on the material (Git repository) node
+Observe how a single commit flows through the entire pipeline chain
+Track how changes propagate from:
+Source Code Change → Build Pipeline → Deploy Pipeline → Integration Tests
+Subtask 6.3: Analyze Fan-in and Fan-out Scenarios
+Create a more complex pipeline structure to demonstrate advanced VSM features:
+
+# Create additional pipeline configuration
+cat >> ~/gocd-config/pipelines.gocd.yaml << 'EOF'
+
+  security-scan-pipeline:
+    group: sample-app-group
+    label_template: "security-${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      upstream:
+        pipeline: build-pipeline
+        stage: test
+        auto_update: true
+    stages:
+      - security-scan:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            security-scan-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: echo "Running security scans..."
+                - exec:
+                    command: sleep 15
+                - exec:
+                    command: echo "Security scan completed!"
+
+  performance-test-pipeline:
+    group: sample-app-group
+    label_template: "performance-${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      deploy-upstream:
+        pipeline: deploy-pipeline
+        stage: deploy-staging
+        auto_update: true
+      security-upstream:
+        pipeline: security-scan-pipeline
+        stage: security-scan
+        auto_update: true
+    stages:
+      - performance-tests:
+          fetch_materials: false
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            performance-test-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: echo "Running performance tests..."
+                - exec:
+                    command: sleep 20
+                - exec:
+                    command: echo "Performance tests completed!"
+EOF
+Subtask 6.4: Advanced VSM Analysis
+After the new pipelines are created and have run:
+
+Fan-out Analysis: Observe how build-pipeline fans out to both deploy-pipeline and security-scan-pipeline
+Fan-in Analysis: See how performance-test-pipeline waits for both deploy-pipeline and security-scan-pipeline
+Critical Path: Identify the longest path through the entire value stream
+Parallel Execution: Notice which pipelines can run simultaneously
+Task 7: VSM Filtering and Navigation
+Subtask 7.1: Use VSM Filters
+In the Value Stream Map interface, locate the filter options
+Apply filters to:
+Show only failed pipelines
+Filter by date range
+Show specific pipeline groups
+Filter by material revisions
+Subtask 7.2: Navigate Historical Data
+Use the VSM timeline controls to:
+Navigate to previous pipeline runs
+Compare different pipeline instances
+View historical performance trends
+Analyze improvement over time
+Subtask 7.3: Export VSM Data
+Look for export options in the VSM interface
+Generate reports showing:
+Pipeline execution metrics
+Dependency relationships
+Performance trends
+Failure analysis data
+Troubleshooting Common Issues
+Issue 1: GoCD Server Not Starting
+# Check server logs
+sudo tail -f /var/log/go-server/go-server.log
+
+# Check Java version
+java -version
+
+# Restart server
+sudo systemctl restart go-server
+Issue 2: Agent Not Connecting
+# Check agent logs
+sudo tail -f /var/log/go-agent/go-agent.log
+
+# Verify agent configuration
+cat /etc/default/go-agent
+
+# Restart agent
+sudo systemctl restart go-agent
+Issue 3: Pipeline Not Triggering
+# Check material polling
+# Verify Git repository permissions
+ls -la ~/sample-app
+
+# Check GoCD material configuration
+# Ensure auto_update is set to true in pipeline config
+Issue 4: VSM Not Loading
+Ensure pipelines have run at least once
+Check browser console for JavaScript errors
+Try refreshing the page
+Verify pipeline dependencies are correctly configured
+Lab Verification
+Verification Checklist
+Verify your lab completion by checking the following:
+
+ GoCD server and agent are running successfully
+ Multiple interconnected pipelines are configured and functional
+ Value Stream Map is accessible and displays pipeline flow
+ Pipeline stages and jobs are visible in the VSM
+ Dependencies between pipelines are correctly visualized
+ Manual approval gates are functioning
+ Pipeline failures are properly displayed in VSM
+ Historical pipeline data is available in VSM
+ Complex dependency scenarios (fan-in/fan-out) are working
+Verification Commands
+# Check GoCD services
+sudo systemctl status go-server go-agent
+
+# Verify pipeline files
+ls -la ~/sample-app/
+ls -la ~/gocd-config/
+
+# Check recent commits
+cd ~/sample-app
+git log --oneline -5
+
+# Test application build
+./build.sh && ./test.sh
+Conclusion
+In this lab, you have successfully:
+
+Installed and configured GoCD on a single Linux machine with both server and agent components
+Created a comprehensive CI/CD pipeline structure with multiple interconnected pipelines demonstrating real-world scenarios
+Enabled and navigated GoCD's Value Stream Map to visualize the complete flow from source code changes to production deployment
+Tracked pipeline stages and jobs through the VSM interface, understanding execution flow and dependencies
+Analyzed complex pipeline dependencies including fan-in and fan-out scenarios that commonly occur in enterprise environments
+Identified bottlenecks and optimization opportunities using VSM visualization and timing data
+The Value Stream Map is a powerful tool for understanding and optimizing your CI/CD processes. It provides visibility into:
+
+End-to-end pipeline flow from source code changes to production deployment
+Dependency relationships between different pipelines and stages
+Performance bottlenecks that may slow down your delivery process
+Failure propagation and how issues in one pipeline affect downstream processes
+Parallel execution opportunities to improve overall pipeline performance
+This knowledge is essential for DevOps engineers and CI/CD administrators who need to maintain efficient, reliable, and scalable deployment pipelines. The skills you've learned in this lab will help you design better pipeline architectures and troubleshoot complex deployment workflows in production environments.
+
+Understanding Value Stream Maps enables teams to make data-driven decisions about pipeline optimization, resource allocation, and process improvements, ultimately leading to faster and more reliable software delivery.
