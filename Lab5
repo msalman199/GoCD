@@ -1,0 +1,764 @@
+Lab Material
+Lab 5: Defining Complex Deployment Models
+Lab Objectives
+By the end of this lab, students will be able to:
+
+Install and configure GoCD server and agent on a single Linux machine
+Create multi-stage pipelines with complex deployment workflows
+Define dependencies between pipeline stages and jobs
+Configure parallel and sequential execution patterns
+Monitor pipeline execution and analyze deployment metrics
+Implement error handling and rollback strategies in deployment pipelines
+Understand best practices for complex deployment orchestration
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Linux command line operations
+Familiarity with version control systems (Git)
+Knowledge of basic CI/CD concepts
+Understanding of software deployment processes
+Basic knowledge of Java applications (helpful but not required)
+Lab Environment Setup
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click "Start Lab" to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required software during the lab exercises.
+
+Task 1: Setting Up GoCD Environment
+Subtask 1.1: Install Java Runtime Environment
+GoCD requires Java to run. Let's install OpenJDK 11:
+
+# Update package manager
+sudo apt update
+
+# Install OpenJDK 11
+sudo apt install -y openjdk-11-jdk
+
+# Verify Java installation
+java -version
+javac -version
+
+# Set JAVA_HOME environment variable
+echo 'export JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64' >> ~/.bashrc
+source ~/.bashrc
+echo $JAVA_HOME
+Subtask 1.2: Download and Install GoCD Server
+# Create directory for GoCD installation
+mkdir -p ~/gocd-lab
+cd ~/gocd-lab
+
+# Download GoCD server
+wget https://download.gocd.org/binaries/23.5.0-17234/deb/go-server_23.5.0-17234_all.deb
+
+# Install GoCD server
+sudo dpkg -i go-server_23.5.0-17234_all.deb
+
+# Fix any dependency issues
+sudo apt-get install -f
+
+# Start GoCD server service
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+# Check service status
+sudo systemctl status go-server
+Subtask 1.3: Download and Install GoCD Agent
+# Download GoCD agent
+wget https://download.gocd.org/binaries/23.5.0-17234/deb/go-agent_23.5.0-17234_all.deb
+
+# Install GoCD agent
+sudo dpkg -i go-agent_23.5.0-17234_all.deb
+
+# Fix any dependency issues if needed
+sudo apt-get install -f
+
+# Configure agent to connect to local server
+sudo sed -i 's/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/GO_SERVER_URL=http:\/\/127.0.0.1:8153\/go/' /etc/default/go-agent
+
+# Start GoCD agent service
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check agent status
+sudo systemctl status go-agent
+Subtask 1.4: Access GoCD Web Interface
+# Wait for services to fully start (about 2-3 minutes)
+sleep 180
+
+# Check if GoCD server is running on port 8153
+netstat -tlnp | grep 8153
+
+# Get the server status
+curl -I http://localhost:8153/go
+Open a web browser and navigate to http://localhost:8153/go to access the GoCD dashboard.
+
+Note: If you're using a cloud machine, you may need to access it via the public IP address provided by Al Nafi.
+
+Task 2: Create a Multi-Stage Pipeline
+Subtask 2.1: Prepare Sample Application Code
+Let's create a sample application with multiple components to demonstrate complex deployment:
+
+# Create project structure
+mkdir -p ~/sample-app/{frontend,backend,database}
+cd ~/sample-app
+
+# Initialize Git repository
+git init
+
+# Create frontend application files
+cat > frontend/index.html << 'EOF'
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Sample Application</title>
+</head>
+<body>
+    <h1>Frontend Application</h1>
+    <p>Version: 1.0.0</p>
+    <script src="app.js"></script>
+</body>
+</html>
+EOF
+
+cat > frontend/app.js << 'EOF'
+console.log('Frontend application loaded');
+document.addEventListener('DOMContentLoaded', function() {
+    console.log('DOM loaded, frontend ready');
+});
+EOF
+
+cat > frontend/build.sh << 'EOF'
+#!/bin/bash
+echo "Building frontend application..."
+mkdir -p dist
+cp *.html *.js dist/
+echo "Frontend build completed successfully"
+EOF
+
+chmod +x frontend/build.sh
+
+# Create backend application files
+cat > backend/app.py << 'EOF'
+#!/usr/bin/env python3
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+import json
+
+class APIHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/api/status':
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            response = {'status': 'healthy', 'version': '1.0.0'}
+            self.wfile.write(json.dumps(response).encode())
+        else:
+            super().do_GET()
+
+if __name__ == '__main__':
+    server = HTTPServer(('localhost', 8080), APIHandler)
+    print('Backend server running on port 8080')
+    server.serve_forever()
+EOF
+
+cat > backend/build.sh << 'EOF'
+#!/bin/bash
+echo "Building backend application..."
+python3 -m py_compile app.py
+echo "Backend build completed successfully"
+EOF
+
+chmod +x backend/build.sh
+
+cat > backend/test.sh << 'EOF'
+#!/bin/bash
+echo "Running backend tests..."
+python3 -c "
+import app
+print('Backend tests passed')
+"
+EOF
+
+chmod +x backend/test.sh
+
+# Create database migration files
+cat > database/schema.sql << 'EOF'
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username VARCHAR(50) NOT NULL,
+    email VARCHAR(100) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO users (username, email) VALUES 
+('admin', 'admin@example.com'),
+('user1', 'user1@example.com');
+EOF
+
+cat > database/migrate.sh << 'EOF'
+#!/bin/bash
+echo "Running database migrations..."
+sqlite3 app.db < schema.sql
+echo "Database migration completed successfully"
+EOF
+
+chmod +x database/migrate.sh
+
+# Create deployment scripts
+cat > deploy.sh << 'EOF'
+#!/bin/bash
+echo "Deploying application..."
+echo "Deployment completed at $(date)"
+EOF
+
+chmod +x deploy.sh
+
+# Create integration test script
+cat > integration-test.sh << 'EOF'
+#!/bin/bash
+echo "Running integration tests..."
+sleep 2
+echo "All integration tests passed"
+EOF
+
+chmod +x integration-test.sh
+
+# Add all files to git
+git add .
+git config user.email "student@example.com"
+git config user.name "Lab Student"
+git commit -m "Initial application setup"
+Subtask 2.2: Configure Pipeline Materials
+Access the GoCD web interface and follow these steps:
+
+Click on Admin → Pipelines
+Click Create a new pipeline within this group
+Configure the pipeline material:
+Pipeline Name: complex-deployment-pipeline
+
+Material Type: Git URL: /home/ubuntu/sample-app (adjust path as needed) Branch: master
+
+Subtask 2.3: Define Build Stage
+Configure the first stage with parallel jobs:
+
+Stage Name: build
+
+Job 1 Name: build-frontend Tasks:
+
+#!/bin/bash
+cd frontend
+./build.sh
+Job 2 Name: build-backend Tasks:
+
+#!/bin/bash
+cd backend
+./build.sh
+Job 3 Name: build-database Tasks:
+
+#!/bin/bash
+cd database
+echo "Preparing database scripts..."
+ls -la *.sql
+Subtask 2.4: Create Pipeline Configuration File
+For more complex configurations, let's create a pipeline as code:
+
+# Create GoCD pipeline configuration
+mkdir -p ~/gocd-config
+cd ~/gocd-config
+
+cat > complex-pipeline.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  complex-deployment:
+    group: sample-group
+    materials:
+      sample-app:
+        git: /home/ubuntu/sample-app
+        branch: master
+    stages:
+      - build:
+          jobs:
+            build-frontend:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd frontend && ./build.sh"
+            build-backend:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd backend && ./build.sh"
+            build-database:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd database && echo 'Database scripts prepared'"
+      - test:
+          jobs:
+            unit-tests:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd backend && ./test.sh"
+            frontend-tests:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Frontend tests completed'"
+      - package:
+          jobs:
+            create-artifacts:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "tar -czf application-package.tar.gz frontend/dist backend database"
+              artifacts:
+                - build:
+                    source: application-package.tar.gz
+                    destination: packages/
+      - deploy-staging:
+          jobs:
+            deploy-app:
+              tasks:
+                - fetch:
+                    pipeline: complex-deployment
+                    stage: package
+                    job: create-artifacts
+                    source: packages/application-package.tar.gz
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Deploying to staging environment' && tar -xzf packages/application-package.tar.gz"
+            setup-database:
+              tasks:
+                - fetch:
+                    pipeline: complex-deployment
+                    stage: package
+                    job: create-artifacts
+                    source: packages/application-package.tar.gz
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "tar -xzf packages/application-package.tar.gz && cd database && ./migrate.sh"
+      - integration-tests:
+          jobs:
+            run-integration-tests:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "./integration-test.sh"
+      - deploy-production:
+          approval:
+            type: manual
+          jobs:
+            production-deployment:
+              tasks:
+                - fetch:
+                    pipeline: complex-deployment
+                    stage: package
+                    job: create-artifacts
+                    source: packages/application-package.tar.gz
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "echo 'Deploying to production environment' && ./deploy.sh"
+EOF
+Task 3: Define Dependencies and Sequencing
+Subtask 3.1: Configure Stage Dependencies
+The pipeline we created has the following dependency chain:
+
+Build Stage (Parallel Jobs)
+
+build-frontend
+build-backend
+build-database
+Test Stage (Depends on Build, Parallel Jobs)
+
+unit-tests
+frontend-tests
+Package Stage (Depends on Test)
+
+create-artifacts
+Deploy Staging (Depends on Package, Parallel Jobs)
+
+deploy-app
+setup-database
+Integration Tests (Depends on Deploy Staging)
+
+run-integration-tests
+Deploy Production (Depends on Integration Tests, Manual Approval)
+
+production-deployment
+Subtask 3.2: Create Advanced Pipeline with Fan-in/Fan-out
+Let's create a more complex pipeline with multiple upstream dependencies:
+
+cat > advanced-pipeline.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  frontend-pipeline:
+    group: microservices
+    materials:
+      frontend-repo:
+        git: /home/ubuntu/sample-app
+        branch: master
+        whitelist:
+          - frontend/**
+    stages:
+      - build-frontend:
+          jobs:
+            compile:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd frontend && ./build.sh"
+              artifacts:
+                - build:
+                    source: frontend/dist
+                    destination: frontend-artifacts/
+
+  backend-pipeline:
+    group: microservices
+    materials:
+      backend-repo:
+        git: /home/ubuntu/sample-app
+        branch: master
+        whitelist:
+          - backend/**
+    stages:
+      - build-backend:
+          jobs:
+            compile:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd backend && ./build.sh"
+              artifacts:
+                - build:
+                    source: backend/
+                    destination: backend-artifacts/
+      - test-backend:
+          jobs:
+            unit-tests:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "cd backend && ./test.sh"
+
+  integration-pipeline:
+    group: integration
+    materials:
+      frontend-dependency:
+        pipeline: frontend-pipeline
+        stage: build-frontend
+      backend-dependency:
+        pipeline: backend-pipeline
+        stage: test-backend
+    stages:
+      - integration-tests:
+          jobs:
+            full-integration:
+              tasks:
+                - fetch:
+                    pipeline: frontend-pipeline
+                    stage: build-frontend
+                    job: compile
+                    source: frontend-artifacts/
+                - fetch:
+                    pipeline: backend-pipeline
+                    stage: build-backend
+                    job: compile
+                    source: backend-artifacts/
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "./integration-test.sh"
+      - deploy:
+          approval:
+            type: manual
+          jobs:
+            production-deploy:
+              tasks:
+                - exec:
+                    command: /bin/bash
+                    arguments:
+                      - -c
+                      - "./deploy.sh"
+EOF
+Subtask 3.3: Install GoCD Configuration Plugin
+# Download the YAML configuration plugin
+cd ~/gocd-lab
+wget https://github.com/tomzo/gocd-yaml-config-plugin/releases/download/0.15.0/yaml-config-plugin-0.15.0.jar
+
+# Copy plugin to GoCD plugins directory
+sudo cp yaml-config-plugin-0.15.0.jar /var/lib/go-server/plugins/external/
+
+# Restart GoCD server to load the plugin
+sudo systemctl restart go-server
+
+# Wait for server to restart
+sleep 60
+Subtask 3.4: Configure Config Repository
+Access GoCD web interface
+Go to Admin → Config Repositories
+Click Add
+Configure:
+Plugin ID: YAML Configuration Plugin
+Material Type: Git
+URL: /home/ubuntu/gocd-config
+Branch: master
+# Initialize config repository
+cd ~/gocd-config
+git init
+git add *.yaml
+git config user.email "student@example.com"
+git config user.name "Lab Student"
+git commit -m "Add pipeline configurations"
+Task 4: Monitor Pipeline Execution
+Subtask 4.1: Trigger Pipeline Execution
+# Make changes to trigger pipeline
+cd ~/sample-app
+echo "# Updated application" >> README.md
+git add README.md
+git commit -m "Trigger pipeline execution"
+
+# Check pipeline status via API
+curl -u admin:admin http://localhost:8153/go/api/pipelines/complex-deployment/status
+Subtask 4.2: Monitor Pipeline Progress
+Access the GoCD dashboard and observe:
+
+Pipeline Overview: Shows all pipelines and their current status
+Stage Details: Click on any stage to see job execution details
+Console Output: View real-time logs for each job
+Pipeline History: Track previous executions and their results
+Subtask 4.3: Create Monitoring Scripts
+# Create pipeline monitoring script
+cat > monitor-pipeline.sh << 'EOF'
+#!/bin/bash
+
+PIPELINE_NAME="complex-deployment"
+GOCD_URL="http://localhost:8153/go"
+
+echo "Monitoring pipeline: $PIPELINE_NAME"
+echo "=================================="
+
+while true; do
+    # Get pipeline status
+    STATUS=$(curl -s -u admin:admin "$GOCD_URL/api/pipelines/$PIPELINE_NAME/status" | grep -o '"locked":[^,]*' | cut -d':' -f2)
+    
+    # Get latest pipeline instance
+    INSTANCE=$(curl -s -u admin:admin "$GOCD_URL/api/pipelines/$PIPELINE_NAME/history" | head -20)
+    
+    echo "$(date): Pipeline Status - $STATUS"
+    
+    # Check if pipeline is running
+    if [[ $STATUS == *"false"* ]]; then
+        echo "Pipeline is not currently running"
+    else
+        echo "Pipeline is currently executing"
+    fi
+    
+    sleep 30
+done
+EOF
+
+chmod +x monitor-pipeline.sh
+Subtask 4.4: Set Up Pipeline Metrics Collection
+# Create metrics collection script
+cat > collect-metrics.sh << 'EOF'
+#!/bin/bash
+
+GOCD_URL="http://localhost:8153/go"
+METRICS_FILE="pipeline-metrics.log"
+
+echo "Collecting pipeline metrics..."
+
+# Get pipeline groups
+curl -s -u admin:admin "$GOCD_URL/api/config/pipeline_groups" > pipeline_groups.json
+
+# Get pipeline status for all pipelines
+curl -s -u admin:admin "$GOCD_URL/api/dashboard" > dashboard.json
+
+# Extract key metrics
+echo "$(date): Pipeline Metrics Collection" >> $METRICS_FILE
+echo "====================================" >> $METRICS_FILE
+
+# Count total pipelines
+TOTAL_PIPELINES=$(grep -o '"name"' pipeline_groups.json | wc -l)
+echo "Total Pipelines: $TOTAL_PIPELINES" >> $METRICS_FILE
+
+# Get agent status
+curl -s -u admin:admin "$GOCD_URL/api/agents" > agents.json
+TOTAL_AGENTS=$(grep -o '"uuid"' agents.json | wc -l)
+echo "Total Agents: $TOTAL_AGENTS" >> $METRICS_FILE
+
+echo "Metrics collected at $(date)" >> $METRICS_FILE
+echo "" >> $METRICS_FILE
+
+echo "Metrics saved to $METRICS_FILE"
+EOF
+
+chmod +x collect-metrics.sh
+Subtask 4.5: Create Pipeline Dashboard
+# Create simple HTML dashboard
+cat > pipeline-dashboard.html << 'EOF'
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Pipeline Dashboard</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .pipeline { border: 1px solid #ccc; margin: 10px 0; padding: 15px; border-radius: 5px; }
+        .stage { display: inline-block; margin: 5px; padding: 10px; border-radius: 3px; }
+        .success { background-color: #d4edda; color: #155724; }
+        .failure { background-color: #f8d7da; color: #721c24; }
+        .running { background-color: #fff3cd; color: #856404; }
+        .pending { background-color: #e2e3e5; color: #383d41; }
+    </style>
+</head>
+<body>
+    <h1>GoCD Pipeline Dashboard</h1>
+    
+    <div class="pipeline">
+        <h2>Complex Deployment Pipeline</h2>
+        <div class="stage success">Build</div>
+        <div class="stage success">Test</div>
+        <div class="stage running">Package</div>
+        <div class="stage pending">Deploy Staging</div>
+        <div class="stage pending">Integration Tests</div>
+        <div class="stage pending">Deploy Production</div>
+    </div>
+    
+    <div class="pipeline">
+        <h2>Frontend Pipeline</h2>
+        <div class="stage success">Build Frontend</div>
+    </div>
+    
+    <div class="pipeline">
+        <h2>Backend Pipeline</h2>
+        <div class="stage success">Build Backend</div>
+        <div class="stage success">Test Backend</div>
+    </div>
+    
+    <div class="pipeline">
+        <h2>Integration Pipeline</h2>
+        <div class="stage pending">Integration Tests</div>
+        <div class="stage pending">Deploy</div>
+    </div>
+    
+    <script>
+        // Auto-refresh every 30 seconds
+        setTimeout(function() {
+            location.reload();
+        }, 30000);
+    </script>
+</body>
+</html>
+EOF
+
+# Start simple HTTP server to serve dashboard
+python3 -m http.server 8080 &
+echo "Dashboard available at http://localhost:8080/pipeline-dashboard.html"
+Advanced Configuration and Troubleshooting
+Common Issues and Solutions
+Issue 1: Agent Not Connecting to Server
+
+# Check agent logs
+sudo tail -f /var/log/go-agent/go-agent.log
+
+# Verify agent configuration
+sudo cat /etc/default/go-agent
+
+# Restart agent service
+sudo systemctl restart go-agent
+Issue 2: Pipeline Not Triggering
+
+# Check server logs
+sudo tail -f /var/log/go-server/go-server.log
+
+# Verify material configuration
+# Check if Git repository is accessible
+ls -la ~/sample-app/.git
+
+# Force material update
+curl -X POST -u admin:admin http://localhost:8153/go/api/material_search
+Issue 3: Build Failures
+
+# Check job console output in GoCD web interface
+# Verify script permissions
+ls -la ~/sample-app/*/build.sh
+
+# Test scripts manually
+cd ~/sample-app/frontend
+./build.sh
+Performance Optimization
+# Increase GoCD server memory
+sudo sed -i 's/-Xms512m/-Xms1024m/g' /etc/default/go-server
+sudo sed -i 's/-Xmx1024m/-Xmx2048m/g' /etc/default/go-server
+
+# Restart server with new settings
+sudo systemctl restart go-server
+
+# Monitor system resources
+htop
+Security Configuration
+# Enable HTTPS (optional)
+sudo mkdir -p /etc/go-server/ssl
+sudo openssl req -new -x509 -days 365 -nodes -out /etc/go-server/ssl/server.crt -keyout /etc/go-server/ssl/server.key
+
+# Configure authentication (basic setup)
+# This would typically be done through the web interface
+echo "Security configuration should be done through GoCD web interface"
+Lab Verification and Testing
+Verification Checklist
+GoCD Services Running:
+sudo systemctl status go-server
+sudo systemctl status go-agent
+Pipeline Created Successfully:
+curl -u admin:admin http://localhost:8153/go/api/pipelines/complex-deployment/status
+Stages Execute in Correct Order:
+
+Check pipeline execution in web interface
+Verify stage dependencies are respected
+Artifacts Generated:
+
+# Check if artifacts are created
+ls -la /var/lib/go-server/artifacts/pipelines/
+Monitoring Tools Working:
+./collect-metrics.sh
+cat pipeline-metrics.log
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Installed and configured a complete GoCD environment with server and agent on a single Linux machine
+Created complex multi-stage pipelines with parallel and sequential execution patterns
+Defined sophisticated dependencies between pipeline stages and jobs, including fan-in and fan-out patterns
+Implemented monitoring and metrics collection to track pipeline performance and execution status
+Configured advanced deployment models with manual approvals and artifact management
+Set up pipeline-as-code using YAML configuration files for version-controlled pipeline definitions
+This lab demonstrates real-world deployment scenarios where multiple components must be built, tested, and deployed in a coordinated manner. The skills learned here are directly applicable to:
+
+Enterprise CI/CD implementations where complex applications require sophisticated deployment orchestration
+Microservices architectures where multiple services must be deployed with proper dependency management
+DevOps practices that require automated, reliable, and monitored deployment processes
+Quality assurance processes that integrate testing at multiple stages of the deployment pipeline
+The complex deployment models you've created provide a foundation for scaling to even more sophisticated scenarios, including blue-green deployments, canary releases, and multi-environment promotion workflows. Understanding these patterns is essential for modern software delivery practices and will serve you well in professional DevOps environments.
