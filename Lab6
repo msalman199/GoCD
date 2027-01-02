@@ -1,0 +1,742 @@
+Lab Material
+Lab 6: Integrating GoCD with GitHub for Continuous Delivery
+Learning Objectives
+By the end of this lab, you will be able to:
+
+Install and configure GoCD server and agent on a Linux machine
+Set up a GitHub repository with sample application code
+Configure GoCD to integrate with GitHub repositories
+Create automated pipelines that trigger on code commits
+Monitor and analyze build execution results
+Implement continuous delivery workflows using open-source tools
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Git version control system
+Familiarity with Linux command line operations
+Knowledge of basic software development concepts
+Understanding of CI/CD principles
+A GitHub account (free account is sufficient)
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux environment. The provided machine is bare metal with no pre-installed tools, so you will install all required software during the lab exercises.
+
+Task 1: Setting Up the Development Environment
+Subtask 1.1: Update System and Install Prerequisites
+First, update your Linux system and install essential tools:
+
+# Update package repositories
+sudo apt update && sudo apt upgrade -y
+
+# Install essential tools
+sudo apt install -y curl wget git unzip default-jdk maven nodejs npm
+
+# Verify Java installation
+java -version
+javac -version
+Subtask 1.2: Install GoCD Server
+Download and install the GoCD server:
+
+# Add GoCD repository key
+curl -fsSL https://download.gocd.org/GOCD-GPG-KEY.asc | sudo gpg --dearmor -o /usr/share/keyrings/gocd-keyring.gpg
+
+# Add GoCD repository
+echo "deb [signed-by=/usr/share/keyrings/gocd-keyring.gpg] https://download.gocd.org /" | sudo tee /etc/apt/sources.list.d/gocd.list
+
+# Update package list
+sudo apt update
+
+# Install GoCD server
+sudo apt install -y go-server
+
+# Start and enable GoCD server
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+# Check service status
+sudo systemctl status go-server
+Subtask 1.3: Install GoCD Agent
+Install the GoCD agent on the same machine:
+
+# Install GoCD agent
+sudo apt install -y go-agent
+
+# Configure agent to connect to local server
+sudo sed -i 's/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/' /etc/default/go-agent
+
+# Start and enable GoCD agent
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check agent status
+sudo systemctl status go-agent
+Subtask 1.4: Access GoCD Web Interface
+Wait for GoCD to fully start (approximately 2-3 minutes), then access the web interface:
+
+# Check if GoCD is running on port 8153
+netstat -tlnp | grep 8153
+
+# Get your machine's IP address
+hostname -I
+Open a web browser and navigate to: http://YOUR_MACHINE_IP:8153
+
+You should see the GoCD dashboard. If prompted for initial setup, follow the wizard to complete the configuration.
+
+Task 2: Preparing GitHub Repository
+Subtask 2.1: Create Sample Application
+Create a simple Java application for demonstration:
+
+# Create project directory
+mkdir -p ~/gocd-demo-app/src/main/java/com/example
+cd ~/gocd-demo-app
+
+# Create a simple Java application
+cat > src/main/java/com/example/App.java << 'EOF'
+package com.example;
+
+public class App {
+    public static void main(String[] args) {
+        System.out.println("Hello, GoCD Integration!");
+        System.out.println("Build timestamp: " + System.currentTimeMillis());
+    }
+    
+    public String getMessage() {
+        return "Hello from GoCD Demo App!";
+    }
+}
+EOF
+
+# Create test directory and test file
+mkdir -p src/test/java/com/example
+cat > src/test/java/com/example/AppTest.java << 'EOF'
+package com.example;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class AppTest {
+    @Test
+    public void testGetMessage() {
+        App app = new App();
+        assertEquals("Hello from GoCD Demo App!", app.getMessage());
+    }
+    
+    @Test
+    public void testMessageNotNull() {
+        App app = new App();
+        assertNotNull(app.getMessage());
+    }
+}
+EOF
+Subtask 2.2: Create Maven Configuration
+Create a Maven POM file for the project:
+
+cat > pom.xml << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    
+    <groupId>com.example</groupId>
+    <artifactId>gocd-demo-app</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+    
+    <name>GoCD Demo Application</name>
+    <description>Sample application for GoCD integration</description>
+    
+    <properties>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+    
+    <dependencies>
+        <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <version>4.13.2</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.8.1</version>
+                <configuration>
+                    <source>11</source>
+                    <target>11</target>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.0.0-M7</version>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+EOF
+Subtask 2.3: Test Local Build
+Verify that the application builds successfully:
+
+# Test the Maven build
+mvn clean compile test package
+
+# Verify the JAR file was created
+ls -la target/
+
+# Test running the application
+java -cp target/gocd-demo-app-1.0.0.jar com.example.App
+Subtask 2.4: Initialize Git Repository
+Set up Git repository and push to GitHub:
+
+# Initialize Git repository
+git init
+
+# Create .gitignore file
+cat > .gitignore << 'EOF'
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.logs
+.idea/
+*.iml
+.vscode/
+.DS_Store
+EOF
+
+# Configure Git (replace with your information)
+git config --global user.name "Your Name"
+git config --global user.email "your.email@example.com"
+
+# Add files to Git
+git add .
+git commit -m "Initial commit: GoCD demo application"
+Note: Create a new repository on GitHub named gocd-demo-app and push your code:
+
+# Add GitHub remote (replace USERNAME with your GitHub username)
+git remote add origin https://github.com/USERNAME/gocd-demo-app.git
+
+# Push to GitHub
+git branch -M main
+git push -u origin main
+Task 3: Integrating GitHub with GoCD
+Subtask 3.1: Configure GitHub Integration
+Access the GoCD web interface and configure GitHub integration:
+
+Navigate to http://YOUR_MACHINE_IP:8153
+Go to Admin → Config XML
+Add the following configuration within the <cruise> tags:
+<config-repos>
+  <config-repo pluginId="yaml.config.plugin" id="gocd-demo-repo">
+    <git url="https://github.com/USERNAME/gocd-demo-app.git" />
+  </config-repo>
+</config-repos>
+Subtask 3.2: Install GitHub Plugin
+Install the GitHub plugin for better integration:
+
+# Download GitHub plugin
+cd /var/lib/go-server/plugins/external/
+sudo wget https://github.com/gocd-contrib/github-pr-status-plugin/releases/download/v1.4.0/github-pr-status-plugin-1.4.0.jar
+
+# Restart GoCD server to load the plugin
+sudo systemctl restart go-server
+
+# Wait for server to restart
+sleep 30
+Subtask 3.3: Create Pipeline Configuration File
+Create a GoCD pipeline configuration in your repository:
+
+cd ~/gocd-demo-app
+
+# Create .gocd directory
+mkdir -p .gocd
+
+# Create pipeline configuration
+cat > .gocd/pipeline.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  gocd-demo-pipeline:
+    group: demo-group
+    label_template: "${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    materials:
+      git-material:
+        git: https://github.com/USERNAME/gocd-demo-app.git
+        shallow_clone: false
+        auto_update: true
+        branch: main
+    stages:
+      - build:
+          fetch_materials: true
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: false
+          jobs:
+            build-job:
+              timeout: 0
+              tasks:
+                - exec:
+                    command: mvn
+                    arguments:
+                      - clean
+                      - compile
+                    run_if: passed
+                - exec:
+                    command: mvn
+                    arguments:
+                      - test
+                    run_if: passed
+                - exec:
+                    command: mvn
+                    arguments:
+                      - package
+                    run_if: passed
+              artifacts:
+                - build:
+                    source: target/*.jar
+                    destination: artifacts
+      - deploy:
+          fetch_materials: true
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            deploy-job:
+              timeout: 0
+              tasks:
+                - fetch:
+                    pipeline: gocd-demo-pipeline
+                    stage: build
+                    job: build-job
+                    source: artifacts
+                    destination: deploy
+                - exec:
+                    command: echo
+                    arguments:
+                      - "Deploying application..."
+                    run_if: passed
+                - exec:
+                    command: ls
+                    arguments:
+                      - -la
+                      - deploy/artifacts/
+                    run_if: passed
+EOF
+Important: Replace USERNAME in the Git URL with your actual GitHub username.
+
+Subtask 3.4: Commit Pipeline Configuration
+Add and commit the pipeline configuration:
+
+# Add the pipeline configuration
+git add .gocd/
+git commit -m "Add GoCD pipeline configuration"
+git push origin main
+Task 4: Triggering Pipeline on Code Push
+Subtask 4.1: Configure Webhook (Alternative Method)
+Since we're working on a single machine, we'll use polling instead of webhooks. The pipeline is already configured to auto-update from the Git repository.
+
+Subtask 4.2: Verify Pipeline Creation
+Access GoCD dashboard at http://YOUR_MACHINE_IP:8153
+Navigate to Pipelines tab
+You should see the gocd-demo-pipeline listed
+If not visible, go to Admin → Config Repositories and verify the repository is configured correctly
+Subtask 4.3: Manual Pipeline Trigger
+Trigger the pipeline manually to test the setup:
+
+In the GoCD dashboard, locate your pipeline
+Click the Play button to trigger the pipeline
+Monitor the execution in real-time
+Subtask 4.4: Test Automatic Triggering
+Make a code change to test automatic triggering:
+
+cd ~/gocd-demo-app
+
+# Modify the application
+cat > src/main/java/com/example/App.java << 'EOF'
+package com.example;
+
+public class App {
+    public static void main(String[] args) {
+        System.out.println("Hello, GoCD Integration - Updated!");
+        System.out.println("Build timestamp: " + System.currentTimeMillis());
+        System.out.println("Version: 1.1.0");
+    }
+    
+    public String getMessage() {
+        return "Hello from GoCD Demo App - Updated Version!";
+    }
+}
+EOF
+
+# Update the test to match
+cat > src/test/java/com/example/AppTest.java << 'EOF'
+package com.example;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class AppTest {
+    @Test
+    public void testGetMessage() {
+        App app = new App();
+        assertEquals("Hello from GoCD Demo App - Updated Version!", app.getMessage());
+    }
+    
+    @Test
+    public void testMessageNotNull() {
+        App app = new App();
+        assertNotNull(app.getMessage());
+    }
+}
+EOF
+
+# Commit and push changes
+git add .
+git commit -m "Update application message and version"
+git push origin main
+Subtask 4.5: Monitor Automatic Build
+Wait 1-2 minutes for GoCD to poll the repository
+Check the GoCD dashboard for a new pipeline execution
+The pipeline should automatically trigger due to the new commit
+Task 5: Monitoring Build Execution
+Subtask 5.1: Real-time Build Monitoring
+Monitor the build execution through the GoCD interface:
+
+Access the pipeline in the GoCD dashboard
+Click on the running build to see detailed logs
+Observe the different stages: build and deploy
+Monitor the console output for each job
+Subtask 5.2: Analyze Build Logs
+Examine the build logs for detailed information:
+
+Click on the build-job in the build stage
+Review the console output for Maven commands
+Check for any compilation errors or test failures
+Verify that the JAR file was created successfully
+Subtask 5.3: Check Build Artifacts
+Verify that build artifacts are properly stored:
+
+Navigate to the Artifacts tab in the job details
+Confirm that the JAR file is available for download
+Check the deploy stage to see artifact fetching
+Subtask 5.4: Set Up Build Notifications
+Configure email notifications for build results:
+
+# Create a simple notification script
+cat > ~/build-notification.sh << 'EOF'
+#!/bin/bash
+
+PIPELINE_NAME=$1
+STAGE_NAME=$2
+JOB_NAME=$3
+RESULT=$4
+
+echo "$(date): Pipeline: $PIPELINE_NAME, Stage: $STAGE_NAME, Job: $JOB_NAME, Result: $RESULT" >> ~/build-notifications.log
+
+if [ "$RESULT" = "Failed" ]; then
+    echo "Build failed! Check the GoCD dashboard for details." >> ~/build-notifications.log
+fi
+EOF
+
+chmod +x ~/build-notification.sh
+Subtask 5.5: Create Build History Analysis
+Create a script to analyze build history:
+
+cat > ~/analyze-builds.sh << 'EOF'
+#!/bin/bash
+
+echo "=== GoCD Build Analysis ==="
+echo "Date: $(date)"
+echo ""
+
+# Check GoCD server status
+echo "GoCD Server Status:"
+sudo systemctl status go-server --no-pager -l
+
+echo ""
+echo "GoCD Agent Status:"
+sudo systemctl status go-agent --no-pager -l
+
+echo ""
+echo "Recent Build Notifications:"
+if [ -f ~/build-notifications.log ]; then
+    tail -10 ~/build-notifications.log
+else
+    echo "No build notifications found."
+fi
+
+echo ""
+echo "GoCD Server Logs (last 20 lines):"
+sudo tail -20 /var/log/go-server/go-server.log
+EOF
+
+chmod +x ~/analyze-builds.sh
+
+# Run the analysis
+~/analyze-builds.sh
+Task 6: Advanced Pipeline Configuration
+Subtask 6.1: Add Environment Variables
+Enhance the pipeline with environment variables:
+
+cd ~/gocd-demo-app
+
+# Update pipeline configuration with environment variables
+cat > .gocd/pipeline.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  gocd-demo-pipeline:
+    group: demo-group
+    label_template: "${COUNT}"
+    lock_behavior: none
+    display_order: -1
+    environment_variables:
+      BUILD_ENV: "production"
+      APP_VERSION: "1.1.0"
+    materials:
+      git-material:
+        git: https://github.com/USERNAME/gocd-demo-app.git
+        shallow_clone: false
+        auto_update: true
+        branch: main
+    stages:
+      - build:
+          fetch_materials: true
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: false
+          jobs:
+            build-job:
+              timeout: 0
+              environment_variables:
+                MAVEN_OPTS: "-Xmx512m"
+              tasks:
+                - exec:
+                    command: echo
+                    arguments:
+                      - "Building for environment: $BUILD_ENV"
+                    run_if: passed
+                - exec:
+                    command: mvn
+                    arguments:
+                      - clean
+                      - compile
+                      - -Dapp.version=$APP_VERSION
+                    run_if: passed
+                - exec:
+                    command: mvn
+                    arguments:
+                      - test
+                    run_if: passed
+                - exec:
+                    command: mvn
+                    arguments:
+                      - package
+                    run_if: passed
+              artifacts:
+                - build:
+                    source: target/*.jar
+                    destination: artifacts
+      - deploy:
+          fetch_materials: true
+          keep_artifacts: false
+          clean_workspace: false
+          approval:
+            type: success
+            allow_only_on_success: true
+          jobs:
+            deploy-job:
+              timeout: 0
+              tasks:
+                - fetch:
+                    pipeline: gocd-demo-pipeline
+                    stage: build
+                    job: build-job
+                    source: artifacts
+                    destination: deploy
+                - exec:
+                    command: echo
+                    arguments:
+                      - "Deploying application version: $APP_VERSION"
+                    run_if: passed
+                - exec:
+                    command: ls
+                    arguments:
+                      - -la
+                      - deploy/artifacts/
+                    run_if: passed
+                - exec:
+                    command: echo
+                    arguments:
+                      - "Deployment completed successfully!"
+                    run_if: passed
+EOF
+Subtask 6.2: Add Build Quality Gates
+Create a script to check code quality:
+
+# Create a simple code quality check script
+cat > quality-check.sh << 'EOF'
+#!/bin/bash
+
+echo "=== Code Quality Check ==="
+
+# Check for TODO comments
+echo "Checking for TODO comments..."
+TODO_COUNT=$(find src/ -name "*.java" -exec grep -l "TODO" {} \; | wc -l)
+echo "Found $TODO_COUNT files with TODO comments"
+
+# Check for System.out.println (should use logging)
+echo "Checking for System.out.println usage..."
+PRINTLN_COUNT=$(find src/main -name "*.java" -exec grep -l "System.out.println" {} \; | wc -l)
+echo "Found $PRINTLN_COUNT files with System.out.println"
+
+# Simple line count check
+echo "Checking code complexity..."
+TOTAL_LINES=$(find src/main -name "*.java" -exec wc -l {} \; | awk '{sum += $1} END {print sum}')
+echo "Total lines of code: $TOTAL_LINES"
+
+if [ $TOTAL_LINES -gt 1000 ]; then
+    echo "WARNING: Code base is getting large. Consider refactoring."
+fi
+
+echo "Quality check completed."
+EOF
+
+chmod +x quality-check.sh
+
+# Test the quality check
+./quality-check.sh
+Subtask 6.3: Commit Enhanced Configuration
+Commit the enhanced pipeline configuration:
+
+# Add all changes
+git add .
+git commit -m "Enhanced pipeline with environment variables and quality checks"
+git push origin main
+Troubleshooting Common Issues
+Issue 1: GoCD Server Not Starting
+If GoCD server fails to start:
+
+# Check server logs
+sudo journalctl -u go-server -f
+
+# Check if port is already in use
+sudo netstat -tlnp | grep 8153
+
+# Restart the service
+sudo systemctl restart go-server
+Issue 2: Agent Not Connecting
+If the GoCD agent doesn't connect:
+
+# Check agent logs
+sudo journalctl -u go-agent -f
+
+# Verify agent configuration
+cat /etc/default/go-agent
+
+# Restart agent
+sudo systemctl restart go-agent
+Issue 3: Pipeline Not Triggering
+If the pipeline doesn't trigger automatically:
+
+Check the Config Repository status in GoCD Admin
+Verify the Git URL is correct and accessible
+Check GoCD server logs for polling errors
+Ensure the .gocd directory and files are committed to the repository
+Issue 4: Build Failures
+If builds fail:
+
+Check the console output in GoCD
+Verify Maven is properly installed
+Check Java version compatibility
+Review the pipeline YAML syntax
+Performance Optimization Tips
+Optimize Build Performance
+# Create Maven settings for faster builds
+mkdir -p ~/.m2
+cat > ~/.m2/settings.xml << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 
+          http://maven.apache.org/xsd/settings-1.0.0.xsd">
+    <localRepository>/home/$(whoami)/.m2/repository</localRepository>
+    <interactiveMode>false</interactiveMode>
+    <offline>false</offline>
+</settings>
+EOF
+Monitor System Resources
+# Create resource monitoring script
+cat > ~/monitor-resources.sh << 'EOF'
+#!/bin/bash
+
+echo "=== System Resource Usage ==="
+echo "Date: $(date)"
+echo ""
+
+echo "CPU Usage:"
+top -bn1 | grep "Cpu(s)" | awk '{print $2 $3 $4 $5 $6 $7 $8}'
+
+echo ""
+echo "Memory Usage:"
+free -h
+
+echo ""
+echo "Disk Usage:"
+df -h /
+
+echo ""
+echo "GoCD Processes:"
+ps aux | grep -E "(go-server|go-agent)" | grep -v grep
+EOF
+
+chmod +x ~/monitor-resources.sh
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Installed and configured GoCD server and agent on a single Linux machine
+Created a sample Java application with Maven build configuration
+Set up GitHub integration with GoCD using configuration-as-code
+Implemented automated pipelines that trigger on code commits
+Monitored build execution and analyzed build results
+Enhanced pipeline configuration with environment variables and quality gates
+Key Achievements
+Continuous Integration: You've established an automated build process that compiles, tests, and packages your application whenever code changes are pushed to GitHub.
+
+Pipeline Automation: The GoCD pipeline automatically detects changes in your GitHub repository and executes the defined build and deployment stages.
+
+Build Monitoring: You can now monitor build execution in real-time, analyze logs, and track build history through the GoCD dashboard.
+
+Quality Assurance: The pipeline includes automated testing and quality checks to ensure code reliability.
+
+Why This Matters
+This lab demonstrates the fundamental principles of Continuous Delivery (CD), which is essential in modern software development. By automating the build, test, and deployment processes, teams can:
+
+Reduce manual errors and increase deployment reliability
+Accelerate software delivery with faster feedback loops
+Improve code quality through automated testing and quality gates
+Enable frequent releases with confidence in the deployment process
+The skills you've learned in this lab are directly applicable to enterprise software development environments where GoCD is used to manage complex deployment pipelines across multiple environments and applications.
+
+Next Steps
+To further enhance your CI/CD knowledge, consider:
+
+Exploring GoCD's advanced features like pipeline dependencies and fan-in/fan-out patterns
+Integrating additional testing tools and security scans into your pipeline
+Setting up multi-environment deployments (development, staging, production)
+Implementing blue-green or canary deployment strategies
+This foundation in GoCD and GitHub integration provides you with practical experience in implementing continuous delivery practices that are highly valued in the software industry.
