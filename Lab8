@@ -1,0 +1,437 @@
+Lab 8: Automating Parallel Deployments with GoCD
+Lab Objectives
+By the end of this lab, students will be able to:
+
+Install and configure a GoCD server and agent on a single Linux machine
+Create GoCD pipelines that run multiple deployment jobs in parallel within a single stage
+Register pipeline definitions with GoCD using both the GoCD Configuration Repository (config-repo) mechanism and the GoCD Server API
+Trigger pipeline execution and monitor parallel job execution through the GoCD API and web interface
+Verify successful parallel deployments and troubleshoot common pipeline registration issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Linux command line operations
+Familiarity with CI/CD concepts and terminology (pipelines, stages, jobs)
+Knowledge of basic shell scripting
+Understanding of software deployment processes
+Experience with version control systems (Git)
+Required tools are installed during the lab, but the exact install commands are listed here for reference:
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install openjdk-11-jdk curl jq git -y
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux environment. The provided machine is bare metal with no pre-installed tools, so you will install all required software during the lab exercises.
+
+Task 1: Installing and Configuring GoCD Server and Agent
+Subtask 1.1: System Preparation and Java Installation
+Update your system and install Java, which is required for GoCD:
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install OpenJDK 11 (required for GoCD)
+sudo apt install openjdk-11-jdk -y
+
+# Verify Java installation
+java -version
+javac -version
+
+# Set JAVA_HOME environment variable
+echo 'export JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64' >> ~/.bashrc
+echo 'export PATH=$PATH:$JAVA_HOME/bin' >> ~/.bashrc
+source ~/.bashrc
+
+# Verify JAVA_HOME
+echo $JAVA_HOME
+Deliverable: Output of java -version showing OpenJDK 11, and echo $JAVA_HOME showing the correct path.
+
+Subtask 1.2: Installing GoCD Server and Agent
+# Create a directory for GoCD downloads
+mkdir -p ~/gocd-setup
+cd ~/gocd-setup
+
+# Download GoCD server and agent packages
+wget https://download.gocd.org/binaries/23.1.0-15310/deb/go-server-23.1.0-15310.deb
+wget https://download.gocd.org/binaries/23.1.0-15310/deb/go-agent-23.1.0-15310.deb
+
+# Install GoCD server
+sudo dpkg -i go-server-23.1.0-15310.deb
+sudo apt-get install -f -y
+
+# Install GoCD agent
+sudo dpkg -i go-agent-23.1.0-15310.deb
+sudo apt-get install -f -y
+
+# Start and enable the server
+sudo systemctl start go-server
+sudo systemctl enable go-server
+
+echo "Waiting for GoCD server to start..."
+sleep 60
+
+# Configure agent to point at the local server (plain HTTP)
+sudo sed -i 's/GO_SERVER_URL=https:\/\/127.0.0.1:8154\/go/GO_SERVER_URL=http:\/\/127.0.0.1:8153\/go/' /etc/default/go-agent
+
+# Start and enable the agent
+sudo systemctl start go-agent
+sudo systemctl enable go-agent
+
+# Check status of both services
+sudo systemctl status go-server --no-pager
+sudo systemctl status go-agent --no-pager
+Open a firewall port and confirm the web interface is reachable:
+
+sudo ufw allow 8153/tcp || true
+curl -I http://localhost:8153/go/api/version
+Deliverable: sudo systemctl status go-server and go-agent both report active (running), and curl -I http://localhost:8153/go/api/version returns HTTP/1.1 200 OK (this can take a few minutes after install â retry every 15-20 seconds until it succeeds).
+
+Subtask 1.3: Approving the Agent
+New GoCD agents must be approved before they can run jobs.
+
+# Confirm the agent has registered with the server
+curl -s http://localhost:8153/go/api/agents \
+     -H "Accept: application/vnd.go.cd.v7+json" | jq '._embedded.agents[] | {uuid, hostname, agent_state, agent_config_state}'
+You will see "agent_config_state": "Pending". Approve it either through the web UI (Admin > Agents, select the agent, click Enable) or via the API:
+
+# Extract the agent UUID
+AGENT_UUID=$(curl -s http://localhost:8153/go/api/agents \
+     -H "Accept: application/vnd.go.cd.v7+json" | jq -r '._embedded.agents[0].uuid')
+
+echo "Agent UUID: $AGENT_UUID"
+
+# Enable (approve) the agent
+curl -s -X PATCH "http://localhost:8153/go/api/agents/$AGENT_UUID" \
+     -H "Accept: application/vnd.go.cd.v7+json" \
+     -H "Content-Type: application/json" \
+     -d '{"agent_config_state": "Enabled"}'
+
+# Confirm it is now Idle and Enabled
+curl -s http://localhost:8153/go/api/agents \
+     -H "Accept: application/vnd.go.cd.v7+json" | jq '._embedded.agents[] | {uuid, hostname, agent_state, agent_config_state}'
+Deliverable: The JSON output shows "agent_config_state": "Enabled" and "agent_state": "Idle". This agent is what will execute your parallel jobs later in the lab.
+
+Task 2: Building the Sample Application and Registering a Parallel Pipeline
+Subtask 2.1: Creating Sample Applications and a Git Repository
+# Create workspace for sample applications
+mkdir -p ~/parallel-deploy-demo
+cd ~/parallel-deploy-demo
+
+# --- Frontend application ---
+mkdir -p frontend-app
+cat > frontend-app/index.html << 'EOF'
+<!DOCTYPE html>
+<html>
+<head><title>Frontend Application</title></head>
+<body>
+    <h1>Frontend Application v1.0</h1>
+    <p>Sample frontend application for parallel deployment testing.</p>
+</body>
+</html>
+EOF
+
+cat > frontend-app/build.sh << 'EOF'
+#!/bin/bash
+echo "Building Frontend Application..."
+sleep 10
+echo "Frontend build completed successfully!"
+EOF
+chmod +x frontend-app/build.sh
+
+cat > frontend-app/deploy.sh << 'EOF'
+#!/bin/bash
+echo "Deploying Frontend Application..."
+mkdir -p /tmp/frontend-deployment
+cp "$(dirname "$0")/index.html" /tmp/frontend-deployment/
+sleep 5
+echo "Frontend deployed successfully to /tmp/frontend-deployment/"
+EOF
+chmod +x frontend-app/deploy.sh
+
+# --- Backend application ---
+mkdir -p backend-app
+cat > backend-app/app.py << 'EOF'
+#!/usr/bin/env python3
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import json
+from datetime import datetime
+
+class APIHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json')
+        self.end_headers()
+        response = {
+            'message': 'Backend API v1.0',
+            'timestamp': datetime.now().isoformat(),
+            'status': 'running'
+        }
+        self.wfile.write(json.dumps(response).encode())
+
+if __name__ == '__main__':
+    server = HTTPServer(('localhost', 8080), APIHandler)
+    print('Backend API running on port 8080')
+    server.serve_forever()
+EOF
+
+cat > backend-app/build.sh << 'EOF'
+#!/bin/bash
+echo "Building Backend Application..."
+sleep 15
+python3 -m py_compile "$(dirname "$0")/app.py"
+echo "Backend build completed successfully!"
+EOF
+chmod +x backend-app/build.sh
+
+cat > backend-app/deploy.sh << 'EOF'
+#!/bin/bash
+echo "Deploying Backend Application..."
+mkdir -p /tmp/backend-deployment
+cp "$(dirname "$0")/app.py" /tmp/backend-deployment/
+sleep 8
+echo "Backend deployed successfully to /tmp/backend-deployment/"
+EOF
+chmod +x backend-app/deploy.sh
+
+# --- Database migration ---
+mkdir -p database-migration
+cat > database-migration/migrate.sh << 'EOF'
+#!/bin/bash
+echo "Running Database Migration..."
+sleep 12
+mkdir -p /tmp/database-migration
+cat > /tmp/database-migration/schema.sql << 'SQLEOF'
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username VARCHAR(50),
+    email VARCHAR(100)
+);
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY,
+    name VARCHAR(100),
+    price DECIMAL(10,2)
+);
+SQLEOF
+echo "Database migration completed successfully!"
+EOF
+chmod +x database-migration/migrate.sh
+
+# Initialize Git repository
+git init
+git config user.name "GoCD Lab User"
+git config user.email "user@gocd-lab.local"
+git add .
+git commit -m "Initial commit: sample applications for parallel deployment"
+Create a bare repository that GoCD will treat as its Git material, and make sure the go system user can read it:
+
+cd ~
+git clone --bare parallel-deploy-demo parallel-deploy-demo.git
+
+# GoCD server/agent run as the 'go' user; make the repo world-readable so it can be cloned
+chmod -R o+rX ~/parallel-deploy-demo.git
+chmod o+x ~
+Deliverable: ls ~/parallel-deploy-demo.git shows a bare Git repository (HEAD, objects, refs), and git log --oneline inside ~/parallel-deploy-demo shows one commit.
+
+Subtask 2.2: Writing the Parallel Pipeline as a GoCD YAML Config
+GoCD supports defining pipelines as YAML/JSON files stored in a Git repository, called a config repository (config-repo). GoCD polls that repository, parses the file, and automatically creates or updates the pipeline â this is how you will register your pipeline without manually clicking through the UI.
+
+Create the pipeline definition file inside the same demo repository so it gets versioned alongside the application code:
+
+cd ~/parallel-deploy-demo
+
+cat > parallel-deploy.gocd.yaml << 'EOF'
+format_version: 10
+pipelines:
+  parallel-deploy-pipeline:
+    group: parallel-deployment
+    materials:
+      git-repo:
+        git: /home/REPLACE_USER/parallel-deploy-demo.git
+        branch: master
+    stages:
+      - parallel-build:
+          jobs:
+            build-frontend:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "cd frontend-app && ./build.sh"
+            build-backend:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "cd backend-app && ./build.sh"
+            database-migration:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "cd database-migration && ./migrate.sh"
+      - parallel-deploy:
+          jobs:
+            deploy-frontend:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "cd frontend-app && ./deploy.sh"
+            deploy-backend:
+              tasks:
+                - exec:
+                    command: bash
+                    arguments:
+                      - -c
+                      - "cd backend-app && ./deploy.sh"
+EOF
+
+# Replace the placeholder with your actual home directory path
+sed -i "s#REPLACE_USER#$(whoami)#" parallel-deploy.gocd.yaml
+
+# Verify the substitution worked
+grep "git:" parallel-deploy.gocd.yaml
+The two jobs build-frontend and build-backend (and database-migration) inside the parallel-build stage are scheduled to run in parallel by GoCD automatically â GoCD runs all jobs within a stage concurrently by design, as long as enough agents are available. With a single agent they will queue and run one after another, which is expected on this lab machine; the pipeline logic and dependency graph are still correctly parallel.
+
+Commit this pipeline definition to both the working repo and push it to the bare repo GoCD will read from:
+
+git add parallel-deploy.gocd.yaml
+git commit -m "Add parallel deployment pipeline definition"
+
+cd ~/parallel-deploy-demo.git
+git --git-dir=. update-server-info
+cd ~/parallel-deploy-demo
+git push ~/parallel-deploy-demo.git master
+Deliverable: git log --oneline shows the new commit, and running git --git-dir=/home/$(whoami)/parallel-deploy-demo.git show HEAD:parallel-deploy.gocd.yaml prints the YAML file content from the bare repo.
+
+Task 3: Registering the Config Repository, Triggering, and Verifying Parallel Execution
+Subtask 3.1: Registering the Config Repository via the GoCD API
+GoCD will not automatically parse the YAML file until you tell it that this Git repository is a config repository. This is done once via the config-repos API endpoint.
+
+# Confirm the server API is reachable before proceeding
+curl -s http://localhost:8153/go/api/version | jq .
+
+# Register the config repository
+curl -s -X POST http://localhost:8153/go/api/admin/config_repos \
+  -H "Accept: application/vnd.go.cd.v4+json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "parallel-deploy-config-repo",
+    "plugin_id": "yaml.config.plugin",
+    "material": {
+      "type": "git",
+      "attributes": {
+        "url": "/home/'"$(whoami)"'/parallel-deploy-demo.git",
+        "branch": "master",
+        "auto_update": true
+      }
+    }
+  }' | jq .
+Note: The YAML config plugin (yaml.config.plugin) ships bundled with GoCD server 23.x, so no extra plugin installation is required.
+
+Verify the config repository was registered and check for parse errors:
+
+# List all registered config repos
+curl -s http://localhost:8153/go/api/admin/config_repos \
+  -H "Accept: application/vnd.go.cd.v4+json" | jq '._embedded.config_repos[] | {id, material}'
+
+# Trigger an immediate poll of the config repo instead of waiting for the scheduled poll
+curl -s -X POST http://localhost:8153/go/api/admin/config_repos/parallel-deploy-config-repo/trigger_update \
+  -H "Accept: application/vnd.go.cd.v4+json" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+sleep 10
+
+# Check the parse status - "success": true confirms GoCD accepted the YAML
+curl -s http://localhost:8153/go/api/internal/config_repos/parallel-deploy-config-repo/status \
+  -H "Accept: application/vnd.go.cd.v1+json" | jq .
+If the status reports an error, re-check the YAML indentation in parallel-deploy.gocd.yaml (YAML is whitespace-sensitive), re-commit, re-push to the bare repository, and re-run the trigger_update call.
+
+Deliverable: The config repo status call returns "success": true with no error message, and the pipeline now appears in the web UI dashboard at http://localhost:8153 under the parallel-deployment group as parallel-deploy-pipeline.
+
+Subtask 3.2: Triggering the Pipeline and Confirming Registration
+# Confirm the pipeline was created from the config repo
+curl -s http://localhost:8153/go/api/admin/pipelines/parallel-deploy-pipeline \
+  -H "Accept: application/vnd.go.cd.v13+json" | jq '{name, group}'
+
+# Trigger the pipeline to run for the first time
+curl -s -X POST http://localhost:8153/go/api/pipelines/parallel-deploy-pipeline/schedule \
+  -H "Accept: application/vnd.go.cd.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+echo "Pipeline triggered. Waiting for scheduling..."
+sleep 15
+Poll pipeline history until the run completes (the parallel-build stage takes roughly 15 seconds with one agent since jobs queue sequentially; expect a couple of minutes total across both stages):
+
+cat > poll_pipeline.sh << 'EOF'
+#!/bin/bash
+for i in {1..30}; do
+    STATUS=$(curl -s http://localhost:8153/go/api/pipelines/parallel-deploy-pipeline/history \
+      -H "Accept: application/vnd.go.cd.v1+json" | jq -r '.pipelines[0].stages[-1].result // "Unknown"')
+    echo "[$i] Latest stage result: $STATUS"
+    if [ "$STATUS" == "Passed" ] || [ "$STATUS" == "Failed" ]; then
+        break
+    fi
+    sleep 10
+done
+EOF
+chmod +x poll_pipeline.sh
+./poll_pipeline.sh
+Deliverable: The polling script eventually prints Latest stage result: Passed. Confirm the full run in detail:
+
+curl -s http://localhost:8153/go/api/pipelines/parallel-deploy-pipeline/history \
+  -H "Accept: application/vnd.go.cd.v1+json" | \
+  jq '.pipelines[0] | {label, stages: [.stages[] | {name, result, jobs: [.jobs[]? | {name, result}]}]}'
+You should see the parallel-build stage listing three jobs (build-frontend, build-backend, database-migration) each with "result": "Passed", and the parallel-deploy stage listing deploy-frontend and deploy-backend also Passed.
+
+Subtask 3.3: Verifying the Actual Deployment Artifacts
+echo "=== Verifying Deployment Results ==="
+
+if [ -f "/tmp/frontend-deployment/index.html" ]; then
+    echo "PASS: Frontend deployed"
+else
+    echo "FAIL: Frontend not deployed"
+fi
+
+if [ -f "/tmp/backend-deployment/app.py" ]; then
+    echo "PASS: Backend deployed"
+else
+    echo "FAIL: Backend not deployed"
+fi
+
+if [ -f "/tmp/database-migration/schema.sql" ]; then
+    echo "PASS: Database migration ran"
+    cat /tmp/database-migration/schema.sql
+else
+    echo "FAIL: Database migration did not run"
+fi
+Deliverable: All three checks print PASS, and the schema.sql content is displayed, confirming the database migration job executed as part of the pipeline run.
+
+Subtask 3.4: Demonstrating True Concurrency (Optional Extension)
+Since a single GoCD agent processes jobs one at a time, add a second agent to observe genuinely simultaneous execution of the three parallel-build jobs:
+
+# Install a second agent instance in a separate directory (simplified single-host approach)
+cd ~/gocd-setup
+sudo dpkg -i go-agent-23.1.0-15310.deb 2>/dev/null || true
+
+# Note: on a single machine, running two go-agent packages requires distinct
+# GO_AGENT_WORK_DIR and service names. For this lab, the key learning outcome is the
+# pipeline's parallel job DEFINITION -- with two enabled, idle agents, GoCD will
+# dispatch build-frontend, build-backend, and database-migration concurrently
+# rather than queuing them, which you can confirm by re-running poll_pipeline.sh
+# and observing stage duration roughly equal to the longest single job (15s)
+# rather than the sum of all three jobs (10s + 15s + 12s = 37s).
+curl -s http://localhost:8153/go/api/agents \
+     -H "Accept: application/vnd.go.cd.v7+json" | jq '._embedded.agents | length'
+Deliverable: A written comparison (one or two lines in your terminal history or notes) of stage duration with one agent versus the theoretical concurrent duration with multiple agents, based on the job sleep times defined in Task 2.
+
+Expected Outcomes
+A running GoCD server and approved agent, verified through both systemctl status and the GoCD Agents API
+A pipeline named parallel-deploy-pipeline, defined entirely as YAML in a Git config repository, automatically registered into GoCD through the config_repos API rather than manual UI clicks
+A completed pipeline run with a parallel-build stage containing three concurrently-scheduled jobs and a parallel-deploy stage containing two concurrently-scheduled jobs, with verified deployment artifacts in /tmp/frontend-deployment, /tmp/backend-deployment, and /tmp/database-migration
+Conclusion
+In this lab you installed and configured a full GoCD server and agent stack from a bare Linux machine, built a small multi-component sample application, and defined a two-stage deployment pipeline with parallel jobs entirely as version-controlled YAML. You then used the GoCD Server API to register that YAML file as a config repository, triggered the pipeline programmatically, polled its execution status, and verified that every parallel job produced its expected deployment artifact. Along the way you practiced the complete end-to-end GoCD workflow â server setup, agent approval, config-repo registration, pipeline triggering, and result verification â rather than relying solely on manual web UI configuration. From here, natural next steps include adding a second physical or containerized GoCD agent to observe true concurrent job execution, introducing approval gates between the build and deploy stages, and extending the pipeline with environment-specific variables for staging and production deployments.
