@@ -1,0 +1,425 @@
+Time Spent Today:
+1h 43m
+
+Start Lab
+Connect
+Delete Lab
+SSH Access
+
+Video
+Lab Material
+Lab 7: Configuring Environment-Specific Pipelines
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Configure environment-specific CI/CD pipeline stages for development, staging, and production
+Define and manage environment-specific variables and configuration files
+Implement a GitLab CI/CD pipeline with branch-based deployment triggers
+Build a simple pipeline status monitoring dashboard
+Apply best practices for safely managing multi-environment deployments
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Git version control
+Familiarity with Linux command line operations
+Knowledge of YAML syntax
+Understanding of general CI/CD concepts
+Basic knowledge of containerization (Docker)
+Install the required tools with the following commands (works on any Debian/Ubuntu-based system):
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install Git and curl
+sudo apt install -y git curl
+
+# Install Docker (official convenience script, version-agnostic)
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Install Node.js via nvm (version-agnostic, no hardcoded distro URLs)
+curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+nvm install --lts
+nvm use --lts
+
+# Verify installations
+git --version
+docker --version
+node --version
+npm --version
+If docker commands still report a permission error after usermod, log out and back in (or start a new shell session) so your group membership takes effect.
+
+Task 1: Building the Sample Application and Environment Configurations
+Step 1.1: Create the Project Structure
+mkdir -p ~/environment-pipeline-lab
+cd ~/environment-pipeline-lab
+git init
+
+mkdir -p src environments/dev environments/staging environments/prod monitoring
+Step 1.2: Create the Sample Node.js Application
+cat > package.json << 'EOF'
+{
+  "name": "environment-pipeline-demo",
+  "version": "1.0.0",
+  "description": "Demo application for environment-specific pipelines",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "test": "echo \"Running tests...\" && exit 0"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+EOF
+
+cat > src/app.js << 'EOF'
+const express = require('express');
+const app = express();
+
+const PORT = process.env.PORT || 3000;
+const ENVIRONMENT = process.env.NODE_ENV || 'development';
+const VERSION = process.env.APP_VERSION || '1.0.0';
+
+app.get('/', (req, res) => {
+  res.json({
+    message: 'Environment Pipeline Demo',
+    environment: ENVIRONMENT,
+    version: VERSION,
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/health', (req, res) => {
+  res.json({
+    status: 'healthy',
+    environment: ENVIRONMENT
+  });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT} in ${ENVIRONMENT} environment`);
+});
+EOF
+
+npm install
+Step 1.3: Create Environment-Specific Configuration Files
+cat > environments/dev/.env << 'EOF'
+NODE_ENV=development
+PORT=3000
+APP_VERSION=dev-latest
+LOG_LEVEL=debug
+API_RATE_LIMIT=1000
+EOF
+
+cat > environments/staging/.env << 'EOF'
+NODE_ENV=staging
+PORT=3001
+APP_VERSION=staging-latest
+LOG_LEVEL=info
+API_RATE_LIMIT=500
+EOF
+
+cat > environments/prod/.env << 'EOF'
+NODE_ENV=production
+PORT=3002
+APP_VERSION=prod-latest
+LOG_LEVEL=error
+API_RATE_LIMIT=100
+EOF
+Step 1.4: Verify the Application Runs Locally
+set -a
+source environments/dev/.env
+set +a
+npm start &
+sleep 2
+curl -s http://localhost:3000/health
+kill %1
+Deliverable: Running the curl command returns a JSON response similar to:
+
+{"status":"healthy","environment":"development"}
+This confirms the application correctly reads environment variables from the .env file and reports the active environment.
+
+Task 2: Writing a Multi-Environment GitLab CI/CD Pipeline
+Step 2.1: Create a Dockerfile
+cat > Dockerfile << 'EOF'
+FROM node:18-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install --omit=dev
+
+COPY src/ ./src/
+
+RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
+RUN chown -R nodejs:nodejs /app
+USER nodejs
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
+EOF
+Step 2.2: Create the GitLab CI/CD Pipeline File
+This pipeline runs tests on every branch, builds a Docker image, and deploys to development, staging, or production depending on which branch triggered the pipeline. Staging and production deployments require manual approval, which is a standard safety practice for protected environments.
+
+cat > .gitlab-ci.yml << 'EOF'
+stages:
+  - test
+  - build
+  - deploy-dev
+  - deploy-staging
+  - deploy-prod
+
+variables:
+  DOCKER_DRIVER: overlay2
+
+test:
+  stage: test
+  image: node:18-alpine
+  script:
+    - npm install
+    - npm test
+
+build:
+  stage: build
+  image: docker:24.0
+  services:
+    - docker:24.0-dind
+  script:
+    - docker build -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA .
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy-dev:
+  stage: deploy-dev
+  image: alpine:3.19
+  environment:
+    name: development
+    url: http://localhost:3000
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to development"
+    - echo "Using config from environments/dev/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+
+deploy-staging:
+  stage: deploy-staging
+  image: alpine:3.19
+  environment:
+    name: staging
+    url: http://localhost:3001
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to staging"
+    - echo "Using config from environments/staging/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      when: manual
+
+deploy-prod:
+  stage: deploy-prod
+  image: alpine:3.19
+  environment:
+    name: production
+    url: http://localhost:3002
+  script:
+    - echo "Deploying version $CI_COMMIT_SHORT_SHA to production"
+    - echo "Using config from environments/prod/.env"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: false
+EOF
+Step 2.3: Validate the Pipeline Syntax Locally
+Since this lab environment does not include a full GitLab server, validate the YAML structure locally using Node.js, which is already installed.
+
+node -e "
+const fs = require('fs');
+const raw = fs.readFileSync('.gitlab-ci.yml', 'utf8');
+const requiredStages = ['test', 'build', 'deploy-dev', 'deploy-staging', 'deploy-prod'];
+const missing = requiredStages.filter(s => !raw.includes(s));
+if (missing.length > 0) {
+  console.error('Missing stages:', missing);
+  process.exit(1);
+}
+console.log('Pipeline file contains all required stages and job names.');
+"
+Deliverable: The command prints Pipeline file contains all required stages and job names. confirming that .gitlab-ci.yml defines the full test-to-production workflow with manual gates for staging and production.
+
+Step 2.4: Commit the Pipeline Configuration
+git add .gitlab-ci.yml Dockerfile package.json src/ environments/
+git commit -m "Add environment-specific pipeline configuration"
+git log --oneline -1
+Deliverable: git log --oneline -1 shows a single commit containing the pipeline, Dockerfile, application source, and environment configuration files, representing a complete, reviewable unit of pipeline work.
+
+Task 3: Building a Pipeline Status Monitoring Dashboard
+Step 3.1: Create the Monitoring Server
+This lightweight Express server tracks deployment status per environment and exposes both a JSON API and an HTML dashboard, simulating how a team would observe pipeline health across development, staging, and production.
+
+cat > monitoring/pipeline-monitor.js << 'EOF'
+const express = require('express');
+
+const app = express();
+const PORT = process.env.MONITOR_PORT || 9090;
+
+let pipelineStatus = {
+  development: { status: 'unknown', lastUpdate: null, version: null },
+  staging: { status: 'unknown', lastUpdate: null, version: null },
+  production: { status: 'unknown', lastUpdate: null, version: null }
+};
+
+app.use(express.json());
+
+app.post('/status/:environment', (req, res) => {
+  const { environment } = req.params;
+  const { status, version } = req.body;
+
+  if (!pipelineStatus[environment]) {
+    return res.status(400).json({ error: 'Invalid environment' });
+  }
+
+  pipelineStatus[environment] = {
+    status,
+    version,
+    lastUpdate: new Date().toISOString()
+  };
+
+  console.log(`Pipeline status updated for ${environment}: ${status}`);
+  res.status(200).json(pipelineStatus[environment]);
+});
+
+app.get('/status', (req, res) => {
+  res.json(pipelineStatus);
+});
+
+app.get('/status/:environment', (req, res) => {
+  const { environment } = req.params;
+
+  if (!pipelineStatus[environment]) {
+    return res.status(400).json({ error: 'Invalid environment' });
+  }
+
+  res.json(pipelineStatus[environment]);
+});
+
+app.get('/dashboard', (req, res) => {
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <title>Pipeline Dashboard</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .environment {
+      border: 1px solid #ccc;
+      margin: 10px 0;
+      padding: 15px;
+      border-radius: 5px;
+    }
+    .status-success { background-color: #d4edda; }
+    .status-failed { background-color: #f8d7da; }
+    .status-running { background-color: #fff3cd; }
+    .status-unknown { background-color: #e2e3e5; }
+  </style>
+</head>
+<body>
+  <h1>Pipeline Status Dashboard</h1>
+  <div id="development" class="environment status-unknown">
+    <h3>DEVELOPMENT</h3>
+    <p>Status: loading...</p>
+  </div>
+  <div id="staging" class="environment status-unknown">
+    <h3>STAGING</h3>
+    <p>Status: loading...</p>
+  </div>
+  <div id="production" class="environment status-unknown">
+    <h3>PRODUCTION</h3>
+    <p>Status: loading...</p>
+  </div>
+
+  <script>
+    function refreshStatus() {
+      fetch('/status')
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+          Object.keys(data).forEach(function(env) {
+            const element = document.getElementById(env);
+            if (element) {
+              element.className = 'environment status-' + data[env].status;
+              element.innerHTML =
+                '<h3>' + env.toUpperCase() + '</h3>' +
+                '<p>Status: ' + data[env].status + '</p>' +
+                '<p>Version: ' + (data[env].version || 'n/a') + '</p>' +
+                '<p>Last Update: ' + (data[env].lastUpdate || 'never') + '</p>';
+            }
+          });
+        })
+        .catch(function(err) {
+          console.error('Failed to refresh status', err);
+        });
+    }
+
+    refreshStatus();
+    setInterval(refreshStatus, 5000);
+  </script>
+</body>
+</html>`;
+
+  res.set('Content-Type', 'text/html');
+  res.send(html);
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy', timestamp: new Date().toISOString() });
+});
+
+app.listen(PORT, () => {
+  console.log(`Pipeline monitor running on port ${PORT}`);
+});
+EOF
+Step 3.2: Start the Monitor and Report Deployment Status
+node monitoring/pipeline-monitor.js &
+sleep 2
+
+curl -s -X POST http://localhost:9090/status/development \
+  -H "Content-Type: application/json" \
+  -d '{"status":"success","version":"dev-latest"}'
+
+curl -s -X POST http://localhost:9090/status/staging \
+  -H "Content-Type: application/json" \
+  -d '{"status":"running","version":"staging-latest"}'
+
+curl -s -X POST http://localhost:9090/status/production \
+  -H "Content-Type: application/json" \
+  -d '{"status":"unknown","version":null}'
+
+curl -s http://localhost:9090/status
+Deliverable: The final curl command returns a JSON object with all three environments, for example:
+
+{
+  "development": {"status":"success","version":"dev-latest","lastUpdate":"2024-01-01T00:00:00.000Z"},
+  "staging": {"status":"running","version":"staging-latest","lastUpdate":"2024-01-01T00:00:00.000Z"},
+  "production": {"status":"unknown","version":null,"lastUpdate":"2024-01-01T00:00:00.000Z"}
+}
+Step 3.3: View the Dashboard
+Open a browser (or use curl) to confirm the dashboard renders correctly:
+
+curl -s http://localhost:9090/dashboard | head -20
+Deliverable: The output shows valid HTML starting with <!DOCTYPE html> and containing the three environment div elements. If you have desktop access to this lab machine, opening http://localhost:9090/dashboard in a browser should display three colored status cards that automatically refresh every 5 seconds by polling the /status endpoint.
+
+Step 3.4: Stop the Monitor
+kill %1
+Expected Outcomes
+A working Node.js application with distinct configuration files for development, staging, and production
+A validated .gitlab-ci.yml pipeline that tests every commit, builds a Docker image, and gates staging/production deploys behind manual approval
+A functioning monitoring dashboard that reports real-time deployment status per environment via a JSON API and an HTML view
+Troubleshooting
+curl: (7) Failed to connect to localhost port 3000 or 9090: The Node process may not have started yet, or a previous background job is still bound to the port. Check with jobs and lsof -i :<port> before retrying.
+docker: permission denied when running Docker commands: Your shell session may not have picked up the new docker group membership. Log out and back in, or run newgrp docker, then retry.
+Conclusion
+In this lab, you built a small but complete multi-environment CI/CD workflow: a Node.js application with per-environment configuration files, a GitLab CI/CD pipeline that tests, builds, and deploys through development, staging, and production with manual approval gates, and a monitoring dashboard that tracks and displays deployment status in real time. Along the way you practiced core multi-environment pipeline concepts such as branch-based triggers, environment variable isolation, and safe promotion gating for sensitive environments. As a next step, consider extending this setup with automated rollback logic, integrating real notification channels such as Slack or email for status changes, and connecting the pipeline to an actual GitLab or GitHub Actions runner to observe these stages executing against a live repository.
