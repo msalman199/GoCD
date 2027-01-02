@@ -1,0 +1,62 @@
+{
+  "group": "demo-pipelines",
+  "pipeline": {
+    "name": "gocd-demo-pipeline",
+    "materials": [
+      {
+        "type": "git",
+        "attributes": {
+          "url": "file:///home/ubuntu/gocd-demo-app",
+          "branch": "master",
+          "auto_update": true
+        }
+      }
+    ],
+    "stages": [
+      {
+        "name": "build-and-test",
+        "jobs": [
+          {
+            "name": "build",
+            "tasks": [
+              {
+                "type": "exec",
+                "attributes": {
+                  "command": "npm",
+                  "arguments": ["install"],
+                  "working_directory": "gocd-demo-app"
+                }
+              },
+              {
+                "type": "exec",
+                "attributes": {
+                  "command": "npm",
+                  "arguments": ["test"],
+                  "working_directory": "gocd-demo-app"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "docker-build",
+        "jobs": [
+          {
+            "name": "docker-build-job",
+            "tasks": [
+              {
+                "type": "exec",
+                "attributes": {
+                  "command": "docker",
+                  "arguments": ["build", "-t", "gocd-demo-app:latest", "."],
+                  "working_directory": "gocd-demo-app"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
